@@ -895,6 +895,7 @@ impl AppMain for App {
             Event::Custom(json) => {
                 if let Some((view, op)) = protocol::parse_op(json) {
                     self.op(cx, view, op);
+                    makepad_cef::do_message_loop_work();
                 } else if let Some(setup) = RingSetup::parse(json) {
                     self.ring_setup(setup);
                 } else if let Some(setup) = AudioRingSetup::parse(json) {
@@ -907,6 +908,7 @@ impl AppMain for App {
                     match (page.pixels(), &mut page.browser) {
                         (Some((width, height, dpi)), Some(browser)) => {
                             let _ = browser.resize(width, height, dpi);
+                            makepad_cef::do_message_loop_work();
                         }
                         _ => page.ensure_browser(),
                     }
@@ -943,6 +945,7 @@ impl AppMain for App {
                 self.focus = page.view;
             }
             page.input(cx, event);
+            makepad_cef::do_message_loop_work();
         }
     }
 }

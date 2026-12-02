@@ -6768,8 +6768,10 @@ impl Browser {
         self.state.update_view(width, height, scale_factor);
 
         self.with_host(move |host| unsafe {
-            if let Some(notify_screen_info_changed) = (*host).notify_screen_info_changed {
-                notify_screen_info_changed(host);
+            if scale_changed {
+                if let Some(notify_screen_info_changed) = (*host).notify_screen_info_changed {
+                    notify_screen_info_changed(host);
+                }
             }
             if let Some(was_resized) = (*host).was_resized {
                 was_resized(host);
