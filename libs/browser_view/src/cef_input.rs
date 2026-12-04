@@ -465,6 +465,57 @@ pub fn key_char(key_code: KeyCode, shift: bool) -> Option<char> {
     }
 }
 
+/// Character field for `KEY_EVENT_KEYUP`.
+/// On macOS, CEF turns a `KEY_EVENT_KEYUP` with `character == 0` into a
+/// `keydown` for non-modifier keys, so arrows, function keys, Escape, and
+/// modified keys must carry their AppKit character.
+pub fn key_up_character(key_code: KeyCode, modifiers: KeyModifiers) -> u16 {
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(ch) = key_char(key_code, modifiers.shift) {
+            return ch as u16;
+        }
+        return match key_code {
+            KeyCode::Escape => 0x001B,
+            KeyCode::ArrowUp => 0xF700,
+            KeyCode::ArrowDown => 0xF701,
+            KeyCode::ArrowLeft => 0xF702,
+            KeyCode::ArrowRight => 0xF703,
+            KeyCode::F1 => 0xF704,
+            KeyCode::F2 => 0xF705,
+            KeyCode::F3 => 0xF706,
+            KeyCode::F4 => 0xF707,
+            KeyCode::F5 => 0xF708,
+            KeyCode::F6 => 0xF709,
+            KeyCode::F7 => 0xF70A,
+            KeyCode::F8 => 0xF70B,
+            KeyCode::F9 => 0xF70C,
+            KeyCode::F10 => 0xF70D,
+            KeyCode::F11 => 0xF70E,
+            KeyCode::F12 => 0xF70F,
+            KeyCode::Insert => 0xF727,
+            KeyCode::Delete => 0xF728,
+            KeyCode::Home => 0xF729,
+            KeyCode::End => 0xF72B,
+            KeyCode::PageUp => 0xF72C,
+            KeyCode::PageDown => 0xF72D,
+            KeyCode::PrintScreen => 0xF72E,
+            KeyCode::ScrollLock => 0xF72F,
+            KeyCode::Pause => 0xF730,
+            _ => 0,
+        };
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let typing = !(modifiers.control || modifiers.alt || modifiers.logo);
+        if typing {
+            key_char(key_code, modifiers.shift).map_or(0, |ch| ch as u16)
+        } else {
+            0
+        }
+    }
+}
+
 pub fn sends_char_on_keydown(key_code: KeyCode) -> bool {
     matches!(
         key_code,
@@ -544,4 +595,22 @@ pub fn key_event_modifiers(key_event: &KeyEvent) -> u32 {
         modifiers |= EVENTFLAG_IS_KEY_PAD;
     }
     modifiers
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_up_character_maps_function_and_modified_keys_on_macos() {
+        let none = KeyModifiers::default();
+        let ctrl = KeyModifiers { control: true, ..Default::default() };
+        assert_eq!(key_up_character(KeyCode::ArrowUp, none), 0xF700);
+        assert_eq!(key_up_character(KeyCode::ArrowDown, none), 0xF701);
+        assert_eq!(key_up_character(KeyCode::ArrowLeft, none), 0xF702);
+        assert_eq!(key_up_character(KeyCode::ArrowRight, none), 0xF703);
+        assert_eq!(key_up_character(KeyCode::Escape, none), 0x001B);
+        assert_eq!(key_up_character(KeyCode::KeyA, ctrl), 'a' as u16);
+        assert_eq!(key_up_character(KeyCode::Shift, none), 0);
+    }
 }

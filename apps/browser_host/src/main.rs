@@ -357,8 +357,7 @@ impl Page {
             }
             Event::KeyUp(key) => {
                 let modifiers = cef_input::key_event_modifiers(key);
-                let typing = !(key.modifiers.control || key.modifiers.alt || key.modifiers.logo);
-                let character = if typing { cef_input::key_char(key.key_code, key.modifiers.shift).map_or(0, |ch| ch as u16) } else { 0 };
+                let character = cef_input::key_up_character(key.key_code, key.modifiers);
                 let _ = browser.send_key_event(cef_input::KEY_EVENT_KEYUP, modifiers, cef_input::windows_key_code(key.key_code), cef_input::native_key_code(key.key_code), character, character, false);
             }
             Event::TextInput(text) => {
