@@ -76,11 +76,20 @@ pub struct ViewState {
     js_dialogs: Vec<JsDialogEvent>,
     auth_requests: Vec<AuthRequestEvent>,
     permission_requests: Vec<SitePermissionEvent>,
+    context_menus: Vec<ContextMenuEvent>,
     closed: bool,
     console: Vec<ConsoleLine>,
     evaluations: Vec<(u64, Result<String, String>)>,
     /// Sent once the host is connected.
     queued: Vec<ViewOp>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContextMenuEvent {
+    pub request_id: u64,
+    pub x: i32,
+    pub y: i32,
+    pub items: Vec<protocol::ContextMenuItem>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -440,6 +449,10 @@ impl BrowserViews {
         self.view_mut(id).map(|view| std::mem::take(&mut view.state.permission_requests)).unwrap_or_default()
     }
 
+    pub fn take_context_menus(&mut self, id: ViewId) -> Vec<ContextMenuEvent> {
+        self.view_mut(id).map(|view| std::mem::take(&mut view.state.context_menus)).unwrap_or_default()
+    }
+
     pub fn take_closed(&mut self, id: ViewId) -> bool {
         self.view_mut(id).is_some_and(|view| std::mem::take(&mut view.state.closed))
     }
@@ -778,6 +791,10 @@ impl BrowserViews {
             }
             ViewEvent::PermissionRequested { request_id, origin, permissions } => {
                 state.permission_requests.push(SitePermissionEvent { request_id, origin, permissions });
+                return false;
+            }
+            ViewEvent::ContextMenu { request_id, x, y, items } => {
+                state.context_menus.push(ContextMenuEvent { request_id, x, y, items });
                 return false;
             }
             ViewEvent::Console { level, message, source, line } => {

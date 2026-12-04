@@ -1,6 +1,7 @@
 use crate::{
     ffi, AudioCaptureConfig, AudioCaptureStats, AudioEvent, AudioFormat, AudioPacket, AuthRequest,
-    BootstrapResult, CapturedFrame, CaptureTimestamp, ConsoleMessage, DownloadRequest, DownloadState,
+    BootstrapResult, CapturedFrame, CaptureTimestamp, ConsoleMessage, ContextMenuItem,
+    ContextMenuRequest, DownloadRequest, DownloadState,
     DownloadUpdate, Error, Evaluation, FileDialogMode, FileDialogRequest, Frame, JsDialogKind,
     JsDialogRequest, Result, SitePermissionRequest, SITE_PERMISSION_CAMERA,
     SITE_PERMISSION_DESKTOP_CAPTURE, SITE_PERMISSION_GEOLOCATION, SITE_PERMISSION_MICROPHONE,
@@ -447,6 +448,9 @@ struct SharedBrowserState {
     next_dialog_id: AtomicU64,
     file_dialog_requests: Mutex<Vec<FileDialogRequest>>,
     pending_file_dialogs: Mutex<HashMap<u64, usize>>,
+    context_menu_requests: Mutex<Vec<ContextMenuRequest>>,
+    pending_context_menus: Mutex<HashMap<u64, PendingContextMenu>>,
+    clipboard_writes: Mutex<Vec<String>>,
     download_requests: Mutex<Vec<DownloadRequest>>,
     pending_downloads: Mutex<HashMap<u32, usize>>,
     download_updates: Mutex<Vec<DownloadUpdate>>,
@@ -615,6 +619,7 @@ struct ClientHandler {
     load_handler: *mut LoadHandler,
     life_span_handler: *mut LifeSpanHandler,
     request_handler: *mut RequestHandler,
+    context_menu_handler: *mut ContextMenuHandler,
     dialog_handler: *mut DialogHandler,
     download_handler: *mut DownloadHandler,
     jsdialog_handler: *mut JsDialogHandler,
@@ -637,6 +642,24 @@ struct PermissionHandler {
 #[repr(C)]
 struct JsDialogHandler {
     cef_jsdialog_handler: ffi::cef_jsdialog_handler_t,
+    ref_count: AtomicUsize,
+    state: Arc<SharedBrowserState>,
+}
+
+enum ContextMenuAction {
+    OpenUrl(String),
+    CopyText(String),
+    DownloadUrl(String),
+}
+
+struct PendingContextMenu {
+    callback: usize,
+    actions: HashMap<i32, ContextMenuAction>,
+}
+
+#[repr(C)]
+struct ContextMenuHandler {
+    cef_context_menu_handler: ffi::cef_context_menu_handler_t,
     ref_count: AtomicUsize,
     state: Arc<SharedBrowserState>,
 }
@@ -2962,6 +2985,11 @@ unsafe extern "system" fn client_release(self_: *mut ffi::cef_base_ref_counted_t
                 &mut (*(*client).request_handler).cef_request_handler.base as *mut _,
             );
         }
+        if !(*client).context_menu_handler.is_null() {
+            release_ref_counted(
+                &mut (*(*client).context_menu_handler).cef_context_menu_handler.base as *mut _,
+            );
+        }
         if !(*client).dialog_handler.is_null() {
             release_ref_counted(
                 &mut (*(*client).dialog_handler).cef_dialog_handler.base as *mut _,
@@ -3279,6 +3307,13 @@ unsafe extern "system" fn client_get_request_handler(
 ) -> *mut c_void {
     let client = self_ as *mut ClientHandler;
     add_ref_and_return((*client).request_handler) as *mut c_void
+}
+
+unsafe extern "system" fn client_get_context_menu_handler(
+    self_: *mut ffi::cef_client_t,
+) -> *mut c_void {
+    let client = self_ as *mut ClientHandler;
+    add_ref_and_return((*client).context_menu_handler) as *mut c_void
 }
 
 unsafe extern "system" fn client_get_dialog_handler(
@@ -5183,6 +5218,279 @@ unsafe extern "system" fn dialog_on_file_dialog(
     1
 }
 
+unsafe extern "system" fn context_menu_add_ref(self_: *mut ffi::cef_base_ref_counted_t) {
+    let handler = self_ as *mut ContextMenuHandler;
+    (*handler).ref_count.fetch_add(1, Ordering::Relaxed);
+}
+
+unsafe extern "system" fn context_menu_release(self_: *mut ffi::cef_base_ref_counted_t) -> c_int {
+    let handler = self_ as *mut ContextMenuHandler;
+    if (*handler).ref_count.fetch_sub(1, Ordering::AcqRel) == 1 {
+        drop(Box::from_raw(handler));
+        1
+    } else {
+        0
+    }
+}
+
+unsafe extern "system" fn context_menu_has_one_ref(
+    self_: *mut ffi::cef_base_ref_counted_t,
+) -> c_int {
+    let handler = self_ as *mut ContextMenuHandler;
+    ((*handler).ref_count.load(Ordering::Acquire) == 1) as c_int
+}
+
+unsafe extern "system" fn context_menu_has_at_least_one_ref(
+    self_: *mut ffi::cef_base_ref_counted_t,
+) -> c_int {
+    let handler = self_ as *mut ContextMenuHandler;
+    ((*handler).ref_count.load(Ordering::Acquire) >= 1) as c_int
+}
+
+unsafe extern "system" fn context_menu_run(
+    self_: *mut ffi::cef_context_menu_handler_t,
+    browser: *mut ffi::cef_browser_t,
+    frame: *mut ffi::cef_frame_t,
+    params: *mut ffi::cef_context_menu_params_t,
+    model: *mut ffi::cef_menu_model_t,
+    callback: *mut ffi::cef_run_context_menu_callback_t,
+) -> c_int {
+    release_param(browser);
+    release_param(frame);
+    if self_.is_null() || model.is_null() || callback.is_null() {
+        release_param(params);
+        release_param(model);
+        release_param(callback);
+        return 0;
+    }
+    let (x, y, link_url, unfiltered_link_url, source_url, has_image, page_url, frame_url) =
+        if !params.is_null() {
+            let x = (*params).get_xcoord.map_or(0, |f| f(params));
+            let y = (*params).get_ycoord.map_or(0, |f| f(params));
+            let link_url = (*params)
+                .get_link_url
+                .map_or_else(String::new, |f| take_userfree_string(f(params)));
+            let unfiltered_link_url = (*params)
+                .get_unfiltered_link_url
+                .map_or_else(String::new, |f| take_userfree_string(f(params)));
+            let source_url = (*params)
+                .get_source_url
+                .map_or_else(String::new, |f| take_userfree_string(f(params)));
+            let has_image = (*params)
+                .has_image_contents
+                .is_some_and(|f| f(params) != 0);
+            let page_url = (*params)
+                .get_page_url
+                .map_or_else(String::new, |f| take_userfree_string(f(params)));
+            let frame_url = (*params)
+                .get_frame_url
+                .map_or_else(String::new, |f| take_userfree_string(f(params)));
+            (
+                x,
+                y,
+                link_url,
+                unfiltered_link_url,
+                source_url,
+                has_image,
+                page_url,
+                frame_url,
+            )
+        } else {
+            (0, 0, String::new(), String::new(), String::new(), false, String::new(), String::new())
+        };
+    release_param(params);
+
+    let mut items = Vec::new();
+    let mut actions = HashMap::new();
+    let mut next_custom_id = ffi::MENU_ID_USER_FIRST;
+    let push_separator = |items: &mut Vec<ContextMenuItem>| {
+        if !items.is_empty() && !items.last().is_some_and(|last| last.is_separator) {
+            items.push(ContextMenuItem {
+                command_id: -1,
+                label: String::new(),
+                enabled: false,
+                is_separator: true,
+            });
+        }
+    };
+    let mut push_custom = |items: &mut Vec<ContextMenuItem>, label: &str, action: ContextMenuAction| {
+        let id = next_custom_id;
+        next_custom_id += 1;
+        actions.insert(id, action);
+        items.push(ContextMenuItem {
+            command_id: id,
+            label: label.to_string(),
+            enabled: true,
+            is_separator: false,
+        });
+    };
+
+    if !link_url.is_empty() {
+        let copy_url = if unfiltered_link_url.is_empty() {
+            link_url.clone()
+        } else {
+            unfiltered_link_url
+        };
+        push_custom(&mut items, "Open Link in New Koma", ContextMenuAction::OpenUrl(link_url));
+        push_custom(&mut items, "Copy Link Address", ContextMenuAction::CopyText(copy_url));
+        push_separator(&mut items);
+    }
+
+    if !source_url.is_empty() && has_image {
+        push_custom(
+            &mut items,
+            "Open Image in New Koma",
+            ContextMenuAction::OpenUrl(source_url.clone()),
+        );
+        push_custom(
+            &mut items,
+            "Save Image As...",
+            ContextMenuAction::DownloadUrl(source_url.clone()),
+        );
+        push_custom(
+            &mut items,
+            "Copy Image Address",
+            ContextMenuAction::CopyText(source_url),
+        );
+        push_separator(&mut items);
+    }
+
+    let count = (*model).get_count.map_or(0, |f| f(model));
+    for i in 0..count {
+        if (*model).is_visible_at.is_some_and(|f| f(model, i) == 0) {
+            continue;
+        }
+        let item_type = (*model)
+            .get_type_at
+            .map_or(ffi::MENUITEMTYPE_NONE, |f| f(model, i));
+        match item_type {
+            ffi::MENUITEMTYPE_SEPARATOR => {
+                push_separator(&mut items);
+            }
+            ffi::MENUITEMTYPE_COMMAND | ffi::MENUITEMTYPE_CHECK | ffi::MENUITEMTYPE_RADIO => {
+                let command_id = (*model).get_command_id_at.map_or(-1, |f| f(model, i));
+                if command_id == ffi::MENU_ID_PRINT {
+                    continue;
+                }
+                if command_id == ffi::MENU_ID_VIEW_SOURCE {
+                    let source_target = if !frame_url.is_empty() {
+                        &frame_url
+                    } else {
+                        &page_url
+                    };
+                    if source_target.is_empty() {
+                        continue;
+                    }
+                    actions.insert(
+                        command_id,
+                        ContextMenuAction::OpenUrl(format!("view-source:{source_target}")),
+                    );
+                }
+                let label = (*model)
+                    .get_label_at
+                    .map_or_else(String::new, |f| take_userfree_string(f(model, i)))
+                    .replace('&', "");
+                let enabled = (*model).is_enabled_at.is_none_or(|f| f(model, i) != 0);
+                if command_id >= 0 && !label.is_empty() {
+                    items.push(ContextMenuItem {
+                        command_id,
+                        label,
+                        enabled,
+                        is_separator: false,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    release_param(model);
+    if !items.iter().any(|item| item.command_id == ffi::MENU_ID_RELOAD) {
+        let insert_at = items
+            .iter()
+            .position(|item| item.is_separator)
+            .unwrap_or(items.len());
+        items.insert(
+            insert_at,
+            ContextMenuItem {
+                command_id: ffi::MENU_ID_RELOAD,
+                label: "Reload".to_string(),
+                enabled: true,
+                is_separator: false,
+            },
+        );
+    }
+    if items.last().is_some_and(|item| item.is_separator) {
+        items.pop();
+    }
+    if items.is_empty() {
+        release_param(callback);
+        return 0;
+    }
+
+    let handler = self_ as *mut ContextMenuHandler;
+    let state: &SharedBrowserState = &(*handler).state;
+    let request_id = state.next_dialog_id.fetch_add(1, Ordering::AcqRel) + 1;
+    state.pending_context_menus.lock().unwrap().insert(
+        request_id,
+        PendingContextMenu {
+            callback: callback as usize,
+            actions,
+        },
+    );
+    state.context_menu_requests.lock().unwrap().push(ContextMenuRequest {
+        request_id,
+        x,
+        y,
+        items,
+    });
+    state.nav_gen.fetch_add(1, Ordering::AcqRel);
+    1
+}
+
+unsafe extern "system" fn context_menu_dismissed(
+    self_: *mut ffi::cef_context_menu_handler_t,
+    browser: *mut ffi::cef_browser_t,
+    frame: *mut ffi::cef_frame_t,
+) {
+    release_param(browser);
+    release_param(frame);
+    if self_.is_null() {
+        return;
+    }
+    let handler = self_ as *mut ContextMenuHandler;
+    let state: &SharedBrowserState = &(*handler).state;
+    for (_, pending) in state.pending_context_menus.lock().unwrap().drain() {
+        if pending.callback != 0 {
+            release_ref_counted(pending.callback as *mut ffi::cef_base_ref_counted_t);
+        }
+    }
+}
+
+impl ContextMenuHandler {
+    fn allocate(state: Arc<SharedBrowserState>) -> *mut ContextMenuHandler {
+        Box::into_raw(Box::new(Self {
+            cef_context_menu_handler: ffi::cef_context_menu_handler_t {
+                base: ffi::cef_base_ref_counted_t {
+                    size: std::mem::size_of::<ffi::cef_context_menu_handler_t>(),
+                    add_ref: Some(context_menu_add_ref),
+                    release: Some(context_menu_release),
+                    has_one_ref: Some(context_menu_has_one_ref),
+                    has_at_least_one_ref: Some(context_menu_has_at_least_one_ref),
+                },
+                on_before_context_menu: None,
+                run_context_menu: Some(context_menu_run),
+                on_context_menu_command: None,
+                on_context_menu_dismissed: Some(context_menu_dismissed),
+                run_quick_menu: None,
+                on_quick_menu_command: None,
+                on_quick_menu_dismissed: None,
+            },
+            ref_count: AtomicUsize::new(1),
+            state,
+        }))
+    }
+}
+
 impl DialogHandler {
     fn allocate(state: Arc<SharedBrowserState>) -> *mut DialogHandler {
         Box::into_raw(Box::new(Self {
@@ -5499,6 +5807,11 @@ unsafe extern "system" fn life_span_on_before_close(
                 release_ref_counted(raw as *mut ffi::cef_base_ref_counted_t);
             }
         }
+        for (_, pending) in state.pending_context_menus.lock().unwrap().drain() {
+            if pending.callback != 0 {
+                release_ref_counted(pending.callback as *mut ffi::cef_base_ref_counted_t);
+            }
+        }
         for (_, raw) in state.pending_downloads.lock().unwrap().drain() {
             if raw != 0 {
                 release_ref_counted(raw as *mut ffi::cef_base_ref_counted_t);
@@ -5738,6 +6051,7 @@ impl ClientHandler {
             LoadHandler::allocate(state.clone()),
             LifeSpanHandler::allocate(state.clone()),
             RequestHandler::allocate(state.clone()),
+            ContextMenuHandler::allocate(state.clone()),
             DialogHandler::allocate(state.clone()),
             DownloadHandler::allocate(state.clone()),
             JsDialogHandler::allocate(state.clone()),
@@ -5752,6 +6066,7 @@ impl ClientHandler {
         load_handler: *mut LoadHandler,
         life_span_handler: *mut LifeSpanHandler,
         request_handler: *mut RequestHandler,
+        context_menu_handler: *mut ContextMenuHandler,
         dialog_handler: *mut DialogHandler,
         download_handler: *mut DownloadHandler,
         jsdialog_handler: *mut JsDialogHandler,
@@ -5769,7 +6084,7 @@ impl ClientHandler {
                 },
                 get_audio_handler: Some(client_get_audio_handler),
                 get_command_handler: Some(client_null_handler),
-                get_context_menu_handler: Some(client_null_handler),
+                get_context_menu_handler: Some(client_get_context_menu_handler),
                 get_dialog_handler: Some(client_get_dialog_handler),
                 get_display_handler: Some(client_get_display_handler),
                 get_download_handler: Some(client_get_download_handler),
@@ -5793,6 +6108,7 @@ impl ClientHandler {
             load_handler,
             life_span_handler,
             request_handler,
+            context_menu_handler,
             dialog_handler,
             download_handler,
             jsdialog_handler,
@@ -6424,6 +6740,69 @@ impl Browser {
     /// Whether CEF has closed this browser (e.g. via `window.close()`).
     pub fn is_closed(&self) -> bool {
         self.state.closed.load(Ordering::Acquire)
+    }
+
+    pub fn take_clipboard_writes(&mut self) -> Vec<String> {
+        std::mem::take(&mut *self.state.clipboard_writes.lock().unwrap())
+    }
+
+    pub fn take_context_menu_requests(&mut self) -> Vec<ContextMenuRequest> {
+        std::mem::take(&mut *self.state.context_menu_requests.lock().unwrap())
+    }
+
+    pub fn resolve_context_menu(&self, request_id: u64, command_id: Option<i32>) -> Result<()> {
+        let pending = self
+            .state
+            .pending_context_menus
+            .lock()
+            .unwrap()
+            .remove(&request_id);
+        let Some(mut pending) = pending else {
+            return Ok(());
+        };
+        let custom_action = command_id.and_then(|id| pending.actions.remove(&id));
+        if pending.callback != 0 {
+            let raw = pending.callback;
+            let pass_id = if custom_action.is_some() { None } else { command_id };
+            on_cef_thread(move || unsafe {
+                let callback = raw as *mut ffi::cef_run_context_menu_callback_t;
+                match pass_id {
+                    Some(id) => {
+                        if let Some(cont) = (*callback).cont {
+                            cont(callback, id, ffi::EVENTFLAG_NONE);
+                        }
+                    }
+                    None => {
+                        if let Some(cancel) = (*callback).cancel {
+                            cancel(callback);
+                        }
+                    }
+                }
+                release_ref_counted(&mut (*callback).base);
+            })?;
+        }
+        match custom_action {
+            Some(ContextMenuAction::OpenUrl(url)) => {
+                self.state.popup_requests.lock().unwrap().push(url);
+                self.state.nav_gen.fetch_add(1, Ordering::AcqRel);
+            }
+            Some(ContextMenuAction::CopyText(text)) => {
+                self.state.clipboard_writes.lock().unwrap().push(text);
+                self.state.nav_gen.fetch_add(1, Ordering::AcqRel);
+            }
+            Some(ContextMenuAction::DownloadUrl(url)) => {
+                let _ = self.with_host(move |host| unsafe {
+                    let rt = runtime()?;
+                    let cef_url = CefString::new(&rt.api, &url)?;
+                    if let Some(start_download) = (*host).start_download {
+                        start_download(host, &cef_url.value);
+                    }
+                    Ok(())
+                });
+            }
+            None => {}
+        }
+        Ok(())
     }
 
     pub fn take_file_dialog_requests(&mut self) -> Vec<FileDialogRequest> {

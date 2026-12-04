@@ -525,6 +525,11 @@ impl App {
                     let _ = browser.resolve_auth_request(request_id, username.as_deref(), &password);
                 }
             }
+            ViewOp::ContextMenuResult { request_id, command_id } => {
+                if let Some(browser) = &page.browser {
+                    let _ = browser.resolve_context_menu(request_id, command_id);
+                }
+            }
             ViewOp::PermissionResult { request_id, granted } => {
                 if let Some(browser) = &page.browser {
                     let _ = browser.resolve_permission_request(request_id, granted);
@@ -666,13 +671,15 @@ impl App {
                     cef.take_js_dialog_requests(),
                     cef.take_auth_requests(),
                     cef.take_permission_requests(),
+                    cef.take_context_menu_requests(),
+                    cef.take_clipboard_writes(),
                     cef.is_closed(),
                     cef.take_console_messages(),
                     cef.take_evaluations(),
                     cef.ime_caret_rect(),
                 )
             });
-            let Some((started, shown, popups, external_urls, popup_browsers, file_dialogs, download_requests, download_updates, js_dialogs, auth_requests, permission_requests, closed, console, evaluations, ime_caret)) = polled else {
+            let Some((started, shown, popups, external_urls, popup_browsers, file_dialogs, download_requests, download_updates, js_dialogs, auth_requests, permission_requests, context_menus, clipboard_writes, closed, console, evaluations, ime_caret)) = polled else {
                 // No page yet (it waits for its size): keep what waits.
                 page.evals = evals;
                 continue;
@@ -766,6 +773,23 @@ impl App {
                     title: req.title,
                     default_path: req.default_path,
                     accept_filters: req.accept_filters,
+                });
+            }
+            for text in clipboard_writes {
+                cx.copy_to_clipboard(&text);
+            }
+            for req in context_menus {
+                let items = req.items.into_iter().map(|item| protocol::ContextMenuItem {
+                    command_id: item.command_id,
+                    label: item.label,
+                    enabled: item.enabled,
+                    is_separator: item.is_separator,
+                }).collect();
+                Self::send(view, ViewEvent::ContextMenu {
+                    request_id: req.request_id,
+                    x: req.x,
+                    y: req.y,
+                    items,
                 });
             }
             for req in download_requests {

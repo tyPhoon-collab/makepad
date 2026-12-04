@@ -11,6 +11,14 @@ pub const HOST_APP: &str = "browser_host";
 /// host keeps its cookies and storage in.
 pub const PROFILE_ENV: &str = "MAKEPAD_CEF_PROFILE_DIR";
 
+#[derive(Clone, Debug, PartialEq, Eq, SerJson, DeJson)]
+pub struct ContextMenuItem {
+    pub command_id: i32,
+    pub label: String,
+    pub enabled: bool,
+    pub is_separator: bool,
+}
+
 /// From the owner to the browser host.
 #[derive(Clone, Debug, PartialEq, SerJson, DeJson)]
 pub enum ViewOp {
@@ -72,6 +80,8 @@ pub enum ViewOp {
     AuthResult { request_id: u64, username: Option<String>, password: String },
     /// Answer a pending site permission prompt.
     PermissionResult { request_id: u64, granted: bool },
+    /// Answer a pending context menu request (`command_id == None` cancels).
+    ContextMenuResult { request_id: u64, command_id: Option<i32> },
 }
 
 /// From the browser host to the owner.
@@ -100,6 +110,8 @@ pub enum ViewEvent {
     AuthRequested { request_id: u64, is_proxy: bool, host: String, port: i32, realm: String, scheme: String },
     /// A site permission prompt (camera, microphone, geolocation, etc.).
     PermissionRequested { request_id: u64, origin: String, permissions: u32 },
+    /// A custom context menu request at page-local coordinates `(x, y)`.
+    ContextMenu { request_id: u64, x: i32, y: i32, items: Vec<ContextMenuItem> },
     /// A line the page wrote to its console.
     Console { level: i32, message: String, source: String, line: i32 },
     /// The answer to `ViewOp::Eval`: the value as JSON, or the exception.
@@ -175,6 +187,7 @@ mod tests {
             ViewOp::JsDialogResult { request_id: 8, accept: true, user_input: "ok".into() },
             ViewOp::AuthResult { request_id: 9, username: Some("alice".into()), password: "pw".into() },
             ViewOp::PermissionResult { request_id: 10, granted: true },
+            ViewOp::ContextMenuResult { request_id: 11, command_id: Some(100) },
         ] {
             let json = op_to_json(3, &op);
             assert_eq!(parse_op(&json), Some((3, op)));
@@ -198,6 +211,12 @@ mod tests {
             ViewEvent::JsDialog { request_id: 8, kind: 2, origin_url: "https://example.com".into(), message: "Name?".into(), default_prompt: "a".into() },
             ViewEvent::AuthRequested { request_id: 9, is_proxy: false, host: "example.com".into(), port: 443, realm: "Admin".into(), scheme: "basic".into() },
             ViewEvent::PermissionRequested { request_id: 10, origin: "https://example.com".into(), permissions: 5 },
+            ViewEvent::ContextMenu {
+                request_id: 11,
+                x: 40,
+                y: 80,
+                items: vec![ContextMenuItem { command_id: 100, label: "Back".into(), enabled: true, is_separator: false }],
+            },
             ViewEvent::Closed,
         ] {
             let json = event_to_json(5, &event);

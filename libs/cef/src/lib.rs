@@ -225,6 +225,22 @@ pub struct FileDialogRequest {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContextMenuItem {
+    pub command_id: i32,
+    pub label: String,
+    pub enabled: bool,
+    pub is_separator: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContextMenuRequest {
+    pub request_id: u64,
+    pub x: i32,
+    pub y: i32,
+    pub items: Vec<ContextMenuItem>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DownloadRequest {
     pub download_id: u32,
     pub url: String,
@@ -453,6 +469,18 @@ impl Browser {
 
     pub fn paste(&mut self) -> Result<()> {
         Ok(())
+    }
+
+    pub fn take_context_menu_requests(&mut self) -> Vec<ContextMenuRequest> {
+        Vec::new()
+    }
+
+    pub fn resolve_context_menu(&self, _request_id: u64, _command_id: Option<i32>) -> Result<()> {
+        Ok(())
+    }
+
+    pub fn take_clipboard_writes(&mut self) -> Vec<String> {
+        Vec::new()
     }
 
     pub fn send_mouse_move(

@@ -1255,7 +1255,8 @@ pub struct cef_browser_host_t {
     pub get_zoom_level: cef_unused_callback_t,
     pub set_zoom_level: cef_unused_callback_t,
     pub run_file_dialog: cef_unused_callback_t,
-    pub start_download: cef_unused_callback_t,
+    pub start_download:
+        Option<unsafe extern "system" fn(self_: *mut cef_browser_host_t, url: *const cef_string_t)>,
     pub download_image: Option<
         unsafe extern "system" fn(
             self_: *mut cef_browser_host_t,
@@ -1560,6 +1561,158 @@ pub const CEF_PERMISSION_TYPE_MIC_STREAM: u32 = 4096;
 pub const CEF_PERMISSION_TYPE_NOTIFICATIONS: u32 = 32768;
 
 pub type cef_permission_request_result_t = c_int;
+pub type cef_menu_item_type_t = c_int;
+
+pub const MENUITEMTYPE_NONE: cef_menu_item_type_t = 0;
+pub const MENUITEMTYPE_COMMAND: cef_menu_item_type_t = 1;
+pub const MENUITEMTYPE_CHECK: cef_menu_item_type_t = 2;
+pub const MENUITEMTYPE_RADIO: cef_menu_item_type_t = 3;
+pub const MENUITEMTYPE_SEPARATOR: cef_menu_item_type_t = 4;
+pub const MENUITEMTYPE_SUBMENU: cef_menu_item_type_t = 5;
+
+#[repr(C)]
+pub struct cef_menu_model_t {
+    pub base: cef_base_ref_counted_t,
+    pub is_sub_menu: cef_unused_callback_t,
+    pub clear: cef_unused_callback_t,
+    pub get_count: Option<unsafe extern "system" fn(self_: *mut cef_menu_model_t) -> usize>,
+    pub add_separator: cef_unused_callback_t,
+    pub add_item: cef_unused_callback_t,
+    pub add_check_item: cef_unused_callback_t,
+    pub add_radio_item: cef_unused_callback_t,
+    pub add_sub_menu: cef_unused_callback_t,
+    pub insert_separator_at: cef_unused_callback_t,
+    pub insert_item_at: cef_unused_callback_t,
+    pub insert_check_item_at: cef_unused_callback_t,
+    pub insert_radio_item_at: cef_unused_callback_t,
+    pub insert_sub_menu_at: cef_unused_callback_t,
+    pub remove: cef_unused_callback_t,
+    pub remove_at: cef_unused_callback_t,
+    pub get_index_of: cef_unused_callback_t,
+    pub get_command_id_at:
+        Option<unsafe extern "system" fn(self_: *mut cef_menu_model_t, index: usize) -> c_int>,
+    pub set_command_id_at: cef_unused_callback_t,
+    pub get_label: cef_unused_callback_t,
+    pub get_label_at: Option<
+        unsafe extern "system" fn(
+            self_: *mut cef_menu_model_t,
+            index: usize,
+        ) -> cef_string_userfree_t,
+    >,
+    pub set_label: cef_unused_callback_t,
+    pub set_label_at: cef_unused_callback_t,
+    pub get_type: cef_unused_callback_t,
+    pub get_type_at: Option<
+        unsafe extern "system" fn(
+            self_: *mut cef_menu_model_t,
+            index: usize,
+        ) -> cef_menu_item_type_t,
+    >,
+    pub get_group_id: cef_unused_callback_t,
+    pub get_group_id_at: cef_unused_callback_t,
+    pub set_group_id: cef_unused_callback_t,
+    pub set_group_id_at: cef_unused_callback_t,
+    pub get_sub_menu: cef_unused_callback_t,
+    pub get_sub_menu_at: cef_unused_callback_t,
+    pub is_visible: cef_unused_callback_t,
+    pub is_visible_at:
+        Option<unsafe extern "system" fn(self_: *mut cef_menu_model_t, index: usize) -> c_int>,
+    pub set_visible: cef_unused_callback_t,
+    pub set_visible_at: cef_unused_callback_t,
+    pub is_enabled: cef_unused_callback_t,
+    pub is_enabled_at:
+        Option<unsafe extern "system" fn(self_: *mut cef_menu_model_t, index: usize) -> c_int>,
+}
+
+pub const MENU_ID_RELOAD: c_int = 102;
+pub const MENU_ID_PRINT: c_int = 131;
+pub const MENU_ID_VIEW_SOURCE: c_int = 132;
+pub const MENU_ID_USER_FIRST: c_int = 26500;
+
+#[repr(C)]
+pub struct cef_context_menu_params_t {
+    pub base: cef_base_ref_counted_t,
+    pub get_xcoord:
+        Option<unsafe extern "system" fn(self_: *mut cef_context_menu_params_t) -> c_int>,
+    pub get_ycoord:
+        Option<unsafe extern "system" fn(self_: *mut cef_context_menu_params_t) -> c_int>,
+    pub get_type_flags: cef_unused_callback_t,
+    pub get_link_url: Option<
+        unsafe extern "system" fn(self_: *mut cef_context_menu_params_t) -> cef_string_userfree_t,
+    >,
+    pub get_unfiltered_link_url: Option<
+        unsafe extern "system" fn(self_: *mut cef_context_menu_params_t) -> cef_string_userfree_t,
+    >,
+    pub get_source_url: Option<
+        unsafe extern "system" fn(self_: *mut cef_context_menu_params_t) -> cef_string_userfree_t,
+    >,
+    pub has_image_contents:
+        Option<unsafe extern "system" fn(self_: *mut cef_context_menu_params_t) -> c_int>,
+    pub get_title_text: cef_unused_callback_t,
+    pub get_page_url: Option<
+        unsafe extern "system" fn(self_: *mut cef_context_menu_params_t) -> cef_string_userfree_t,
+    >,
+    pub get_frame_url: Option<
+        unsafe extern "system" fn(self_: *mut cef_context_menu_params_t) -> cef_string_userfree_t,
+    >,
+}
+
+#[repr(C)]
+pub struct cef_run_context_menu_callback_t {
+    pub base: cef_base_ref_counted_t,
+    pub cont: Option<
+        unsafe extern "system" fn(
+            self_: *mut cef_run_context_menu_callback_t,
+            command_id: c_int,
+            event_flags: cef_event_flags_t,
+        ),
+    >,
+    pub cancel: Option<unsafe extern "system" fn(self_: *mut cef_run_context_menu_callback_t)>,
+}
+
+#[repr(C)]
+pub struct cef_context_menu_handler_t {
+    pub base: cef_base_ref_counted_t,
+    pub on_before_context_menu: Option<
+        unsafe extern "system" fn(
+            self_: *mut cef_context_menu_handler_t,
+            browser: *mut cef_browser_t,
+            frame: *mut cef_frame_t,
+            params: *mut cef_context_menu_params_t,
+            model: *mut cef_menu_model_t,
+        ),
+    >,
+    pub run_context_menu: Option<
+        unsafe extern "system" fn(
+            self_: *mut cef_context_menu_handler_t,
+            browser: *mut cef_browser_t,
+            frame: *mut cef_frame_t,
+            params: *mut cef_context_menu_params_t,
+            model: *mut cef_menu_model_t,
+            callback: *mut cef_run_context_menu_callback_t,
+        ) -> c_int,
+    >,
+    pub on_context_menu_command: Option<
+        unsafe extern "system" fn(
+            self_: *mut cef_context_menu_handler_t,
+            browser: *mut cef_browser_t,
+            frame: *mut cef_frame_t,
+            params: *mut cef_context_menu_params_t,
+            command_id: c_int,
+            event_flags: cef_event_flags_t,
+        ) -> c_int,
+    >,
+    pub on_context_menu_dismissed: Option<
+        unsafe extern "system" fn(
+            self_: *mut cef_context_menu_handler_t,
+            browser: *mut cef_browser_t,
+            frame: *mut cef_frame_t,
+        ),
+    >,
+    pub run_quick_menu: cef_unused_callback_t,
+    pub on_quick_menu_command: cef_unused_callback_t,
+    pub on_quick_menu_dismissed: cef_unused_callback_t,
+}
 pub const CEF_PERMISSION_RESULT_ACCEPT: cef_permission_request_result_t = 0;
 pub const CEF_PERMISSION_RESULT_DENY: cef_permission_request_result_t = 1;
 
