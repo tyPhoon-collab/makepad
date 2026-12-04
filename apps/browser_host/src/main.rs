@@ -336,6 +336,15 @@ impl Page {
                 if !cef_input::page_takes_key_down(key, &mut self.pasted_text) {
                     return;
                 }
+                // macOS windowless CEF does not trigger paste from RAWKEYDOWN Cmd+V alone.
+                if cfg!(target_os = "macos")
+                    && key.key_code == KeyCode::KeyV
+                    && (key.modifiers.control || key.modifiers.logo)
+                    && !key.modifiers.alt
+                {
+                    let _ = browser.paste();
+                    return;
+                }
                 let modifiers = cef_input::key_event_modifiers(key);
                 let (windows_key_code, native_key_code) = (cef_input::windows_key_code(key.key_code), cef_input::native_key_code(key.key_code));
                 let typing = !(key.modifiers.control || key.modifiers.alt || key.modifiers.logo);

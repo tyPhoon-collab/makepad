@@ -451,6 +451,10 @@ impl Browser {
         Ok(())
     }
 
+    pub fn paste(&mut self) -> Result<()> {
+        Ok(())
+    }
+
     pub fn send_mouse_move(
         &mut self,
         _x: i32,

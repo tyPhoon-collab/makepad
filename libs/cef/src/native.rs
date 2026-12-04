@@ -6698,6 +6698,15 @@ impl Browser {
         })
     }
 
+    /// The page's own Paste command on the focused frame: Chromium reads the
+    /// clipboard (text, images, etc.) and dispatches the page's `paste` event.
+    pub fn paste(&mut self) -> Result<()> {
+        self.with_focused_frame(move |frame| unsafe {
+            (*frame).paste.ok_or_else(|| Error::new("cef_frame_t::paste missing"))?(frame);
+            Ok(())
+        })
+    }
+
     /// What the page wrote to its console since the last take, oldest
     /// first: `console.log` and its siblings, and the errors Chromium
     /// reports there. The answers to [`Self::evaluate_javascript`] are

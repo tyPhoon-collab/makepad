@@ -1186,7 +1186,7 @@ pub struct cef_frame_t {
     pub redo: cef_unused_callback_t,
     pub cut: Option<unsafe extern "system" fn(self_: *mut cef_frame_t)>,
     pub copy: Option<unsafe extern "system" fn(self_: *mut cef_frame_t)>,
-    pub paste: cef_unused_callback_t,
+    pub paste: Option<unsafe extern "system" fn(self_: *mut cef_frame_t)>,
     pub paste_and_match_style: cef_unused_callback_t,
     pub del: cef_unused_callback_t,
     pub select_all: cef_unused_callback_t,
