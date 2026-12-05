@@ -43,9 +43,10 @@ use crate::{
     badge::{BadgeIntent, BadgePalette},
     family_api::measure,
     makepad_derive_widget::*,
-    makepad_draw::*,
+    makepad_draw::{shader::draw_text::TextOverflow, text::layouter::LaidoutText, *},
     widget::*,
 };
+use std::rc::Rc;
 
 /// How long a toast stays before it takes itself away.
 #[derive(Clone, Copy, Debug, PartialEq, Script, ScriptHook)]
@@ -211,6 +212,21 @@ const MARGIN: f64 = 16.0;
 const CLOSE_SIZE: f64 = 16.0;
 /// How long a card takes to arrive.
 const ENTER_SECS: f64 = 0.18;
+
+fn layout_text(
+    draw: &mut DrawText,
+    cx: &mut Cx2d,
+    text: &str,
+    width: f64,
+    lines: usize,
+) -> Rc<LaidoutText> {
+    draw.max_lines = lines;
+    draw.text_overflow = TextOverflow::Ellipsis;
+    draw.layout(
+        cx, 0.0, 0.0, Some(width as f32 / draw.font_scale),
+        lines > 1, Align::default(), text,
+    )
+}
 
 /// The card, its edge and the hairline that counts its time down.
 #[derive(Script, ScriptHook)]
@@ -474,15 +490,6 @@ impl Toaster {
         self.promote();
         moving || !self.live.is_empty() && !self.paused
     }
-
-    fn card_height(&mut self, cx: &mut Cx2d, card: &Live) -> f64 {
-        let mut h = CARD_PAD * 2.0 + self.draw_title.text_style.font_size as f64 * 1.5;
-        if !card.toast.body.is_empty() {
-            h += self.draw_body.text_style.font_size as f64 * 1.5;
-        }
-        let _ = cx;
-        h
-    }
 }
 
 impl Widget for Toaster {
@@ -521,11 +528,39 @@ impl Widget for Toaster {
             window.pos.y + window.size.y - MARGIN
         };
         let waiting = self.queue.len();
+        let margin = MARGIN.min(window.size.x * 0.5);
+        let width = CARD_W.min(window.size.x - 2.0 * margin);
+        let x = window.pos.x + self.place.x(window.size.x, width, margin);
         for (i, card) in cards.iter().enumerate() {
-            let h = self.card_height(cx, card);
-            let x = window.pos.x + self.place.x(window.size.x, CARD_W, MARGIN);
+            let close_width = if card.toast.closable {
+                CLOSE_SIZE + CARD_GAP
+            } else {
+                0.0
+            };
+            let has_action = !card.toast.action.is_empty();
+            let action_width = if has_action {
+                measure(&self.draw_action, cx, &card.toast.action)
+            } else {
+                0.0
+            };
+            let action_gap = if has_action { CARD_GAP } else { 0.0 };
+            let text_width = (width - 2.0 * CARD_PAD - close_width - action_width - action_gap)
+                .max(0.0);
+            let has_body = !card.toast.body.is_empty();
+            let title = layout_text(
+                &mut self.draw_title, cx, &card.toast.title, text_width,
+                if has_body { 1 } else { 2 },
+            );
+            let body = has_body.then(|| {
+                layout_text(&mut self.draw_body, cx, &card.toast.body, text_width, 2)
+            });
+            let title_height = (title.size_in_lpxs.height * self.draw_title.font_scale) as f64;
+            let body_height = body.as_ref().map_or(0.0, |text| {
+                (text.size_in_lpxs.height * self.draw_body.font_scale) as f64
+            });
+            let h = 2.0 * CARD_PAD + (title_height + body_height).max(CLOSE_SIZE);
             let top = if self.place.at_top() { y } else { y - h };
-            let rect = Rect { pos: dvec2(x, top), size: dvec2(CARD_W, h) };
+            let rect = Rect { pos: dvec2(x, top), size: dvec2(width, h) };
 
             let family = self.palette.family(card.toast.intent);
             self.draw_bg.accent = if card.toast.intent == BadgeIntent::Neutral {
@@ -541,22 +576,24 @@ impl Widget for Toaster {
             self.draw_bg.from_below = if self.place.at_top() { -1.0 } else { 1.0 };
             self.draw_bg.draw_abs(cx, rect);
 
-            let mut ty = rect.pos.y + CARD_PAD;
-            self.draw_title.draw_abs(cx, dvec2(rect.pos.x + CARD_PAD, ty), &card.toast.title);
-            ty += self.draw_title.text_style.font_size as f64 * 1.5;
-            if !card.toast.body.is_empty() {
-                self.draw_body.draw_abs(cx, dvec2(rect.pos.x + CARD_PAD, ty), &card.toast.body);
+            if text_width > 0.0 {
+                let pos = rect.pos + dvec2(CARD_PAD, CARD_PAD);
+                cx.push_clip_rect(Rect { pos, size: dvec2(text_width, h - 2.0 * CARD_PAD) });
+                self.draw_title.draw_walk_laidout(cx, Walk::fit().with_abs_pos(pos), &title);
+                if let Some(body) = body {
+                    let pos = pos + dvec2(0.0, title_height);
+                    self.draw_body.draw_walk_laidout(cx, Walk::fit().with_abs_pos(pos), &body);
+                }
+                cx.pop_clip_rect();
             }
 
             // The action sits at the trailing edge, where the eye ends up.
             let mut action_rect = Rect::default();
-            if !card.toast.action.is_empty() {
-                let w = measure(&self.draw_action, cx, &card.toast.action);
-                let ax = rect.pos.x + rect.size.x - CARD_PAD - w
-                    - if card.toast.closable { CLOSE_SIZE + CARD_GAP } else { 0.0 };
-                let ay = rect.pos.y + (rect.size.y - self.draw_action.text_style.font_size as f64 * 1.4) * 0.5;
+            if has_action {
+                let ax = rect.pos.x + width - CARD_PAD - close_width - action_width;
+                let ay = rect.pos.y + (h - self.draw_action.text_style.font_size as f64 * 1.4) * 0.5;
                 self.draw_action.draw_abs(cx, dvec2(ax, ay), &card.toast.action);
-                action_rect = Rect { pos: dvec2(ax - 4.0, rect.pos.y), size: dvec2(w + 8.0, rect.size.y) };
+                action_rect = Rect { pos: dvec2(ax - 4.0, rect.pos.y), size: dvec2(action_width + 8.0, h) };
             }
             let mut close_rect = Rect::default();
             if card.toast.closable {
@@ -576,7 +613,6 @@ impl Widget for Toaster {
 
         // What is waiting, rather than a window full of cards.
         if waiting > 0 {
-            let x = window.pos.x + self.place.x(window.size.x, CARD_W, MARGIN);
             let text = if waiting == 1 {
                 "1 more".to_string()
             } else {
