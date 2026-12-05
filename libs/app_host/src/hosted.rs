@@ -1103,12 +1103,21 @@ impl HostedApp {
             return;
         }
         if self.frames_external {
-            if self.last_rect.size != rect.size || self.last_dpi_factor != dpi_factor {
-                self.bootstrap_pending = true;
-                self.bootstrap_tick_count = 0;
-            }
+            let changed = self.last_rect.size != rect.size || self.last_dpi_factor != dpi_factor;
             self.last_rect = rect;
             self.last_dpi_factor = dpi_factor;
+            if changed {
+                if self.app_ready_for_swapchain {
+                    let msgs = self.build_bootstrap_msgs(cx, target);
+                    self.emit(target.client, msgs);
+                    self.bootstrap_pending = false;
+                    self.bootstrap_tick_count = 0;
+                    self.last_bootstrap_at = Some(self.now());
+                } else {
+                    self.bootstrap_pending = true;
+                    self.bootstrap_tick_count = 0;
+                }
+            }
             return;
         }
         // the window's pixels, as the app's frames size them
