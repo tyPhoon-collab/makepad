@@ -25,9 +25,9 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, RwLock};
 
-/// Width and height of the slug curve texture, in texels (two per curve: 131072 curves).
+/// Width and height of the slug curve texture, in texels (two per curve: 1048576 curves).
 const SLUG_WIDTH: usize = 2048;
-const SLUG_ROWS: usize = 128;
+const SLUG_ROWS: usize = 1024;
 /// How much of an atlas an eviction frees.
 const EVICT_FRACTION: f32 = 0.25;
 /// Entries per `GlyphsReady` event.
