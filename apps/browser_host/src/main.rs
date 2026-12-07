@@ -467,6 +467,7 @@ impl App {
         }
         if let ViewOp::Close = op {
             // The window stays for the next page; the browser goes.
+            Self::release_window_capture(cx, page.window.window_id());
             page.devtools_target_request = None;
             page.browser = None;
             page.url = None;
@@ -528,6 +529,12 @@ impl App {
                 if let Some(browser) = &page.browser {
                     let _ = browser.resolve_context_menu(request_id, command_id);
                 }
+                Self::release_window_capture(cx, page.window.window_id());
+                page.command(ViewOp::CaptureLost);
+            }
+            ViewOp::CaptureLost => {
+                Self::release_window_capture(cx, page.window.window_id());
+                page.command(ViewOp::CaptureLost);
             }
             ViewOp::PermissionResult { request_id, granted } => {
                 if let Some(browser) = &page.browser {
@@ -535,6 +542,15 @@ impl App {
                 }
             }
             op => page.command(op),
+        }
+    }
+
+    /// Clear the platform-level mouse capture when it belongs to `window`, so a
+    /// swallowed release (e.g. a host-side context menu) cannot misroute future
+    /// `MouseUp`/`MouseMove` events from other pages back to `window`.
+    fn release_window_capture(cx: &mut Cx, window: WindowId) {
+        if cx.fingers.first_mouse_button.is_some_and(|(_, w)| w == window) {
+            cx.fingers.first_mouse_button = None;
         }
     }
 
