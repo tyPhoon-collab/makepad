@@ -5,11 +5,9 @@
 use std::ffi::{c_char, c_void};
 use std::os::raw::c_int;
 
-pub type cef_dictionary_value_t = c_void;
 pub type cef_preference_registrar_t = c_void;
 pub type cef_preferences_type_t = c_int;
 pub type cef_request_context_handler_t = c_void;
-pub type cef_render_process_handler_t = c_void;
 pub type cef_resource_bundle_handler_t = c_void;
 pub type cef_scheme_registrar_t = c_void;
 #[cfg(not(target_os = "linux"))]
@@ -802,6 +800,83 @@ pub struct cef_browser_process_handler_t {
             self_: *mut cef_browser_process_handler_t,
         ) -> *mut cef_request_context_handler_t,
     >,
+}
+
+#[repr(C)]
+pub struct cef_dictionary_value_t {
+    pub base: cef_base_ref_counted_t,
+    pub is_valid: cef_unused_callback_t,
+    pub is_owned: cef_unused_callback_t,
+    pub is_read_only: cef_unused_callback_t,
+    pub is_same: cef_unused_callback_t,
+    pub is_equal: cef_unused_callback_t,
+    pub copy: cef_unused_callback_t,
+    pub get_size: cef_unused_callback_t,
+    pub clear: cef_unused_callback_t,
+    pub has_key: cef_unused_callback_t,
+    pub get_keys: cef_unused_callback_t,
+    pub remove: cef_unused_callback_t,
+    pub get_type: cef_unused_callback_t,
+    pub get_value: cef_unused_callback_t,
+    pub get_bool: cef_unused_callback_t,
+    pub get_int: cef_unused_callback_t,
+    pub get_double: cef_unused_callback_t,
+    pub get_string: Option<
+        unsafe extern "system" fn(
+            self_: *mut cef_dictionary_value_t,
+            key: *const cef_string_t,
+        ) -> cef_string_userfree_t,
+    >,
+    pub get_binary: cef_unused_callback_t,
+    pub get_dictionary: cef_unused_callback_t,
+    pub get_list: cef_unused_callback_t,
+    pub set_value: cef_unused_callback_t,
+    pub set_null: cef_unused_callback_t,
+    pub set_bool: cef_unused_callback_t,
+    pub set_int: cef_unused_callback_t,
+    pub set_double: cef_unused_callback_t,
+    pub set_string: Option<
+        unsafe extern "system" fn(
+            self_: *mut cef_dictionary_value_t,
+            key: *const cef_string_t,
+            value: *const cef_string_t,
+        ) -> c_int,
+    >,
+    pub set_binary: cef_unused_callback_t,
+    pub set_dictionary: cef_unused_callback_t,
+    pub set_list: cef_unused_callback_t,
+}
+
+#[repr(C)]
+pub struct cef_render_process_handler_t {
+    pub base: cef_base_ref_counted_t,
+    pub on_web_kit_initialized: cef_unused_callback_t,
+    pub on_browser_created: Option<
+        unsafe extern "system" fn(
+            self_: *mut cef_render_process_handler_t,
+            browser: *mut cef_browser_t,
+            extra_info: *mut cef_dictionary_value_t,
+        ),
+    >,
+    pub on_browser_destroyed: Option<
+        unsafe extern "system" fn(
+            self_: *mut cef_render_process_handler_t,
+            browser: *mut cef_browser_t,
+        ),
+    >,
+    pub get_load_handler: cef_unused_callback_t,
+    pub on_context_created: Option<
+        unsafe extern "system" fn(
+            self_: *mut cef_render_process_handler_t,
+            browser: *mut cef_browser_t,
+            frame: *mut cef_frame_t,
+            context: *mut c_void,
+        ),
+    >,
+    pub on_context_released: cef_unused_callback_t,
+    pub on_uncaught_exception: cef_unused_callback_t,
+    pub on_focused_node_changed: cef_unused_callback_t,
+    pub on_process_message_received: cef_unused_callback_t,
 }
 
 #[repr(C)]

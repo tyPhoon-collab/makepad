@@ -68,7 +68,7 @@ pub struct ViewState {
     pub error: Option<String>,
     window: Option<usize>,
     popups: Vec<String>,
-    popup_views: Vec<(ViewId, String)>,
+    popup_views: Vec<PopupView>,
     external_urls: Vec<String>,
     file_dialogs: Vec<FileDialogEvent>,
     download_requests: Vec<DownloadRequestEvent>,
@@ -82,6 +82,13 @@ pub struct ViewState {
     evaluations: Vec<(u64, Result<String, String>)>,
     /// Sent once the host is connected.
     queued: Vec<ViewOp>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PopupView {
+    pub view_id: ViewId,
+    pub url: String,
+    pub popup_token: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -417,7 +424,7 @@ impl BrowserViews {
         self.view_mut(id).map(|view| std::mem::take(&mut view.state.popups)).unwrap_or_default()
     }
 
-    pub fn take_popup_views(&mut self, id: ViewId) -> Vec<(ViewId, String)> {
+    pub fn take_popup_views(&mut self, id: ViewId) -> Vec<PopupView> {
         self.view_mut(id).map(|view| std::mem::take(&mut view.state.popup_views)).unwrap_or_default()
     }
 
@@ -692,7 +699,7 @@ impl BrowserViews {
             match child_event {
                 ChildEvent::Custom { json, .. } => {
                     if let Some((view, event)) = protocol::parse_event(&json) {
-                        if let ViewEvent::PopupWindow { popup_id, url, window_id } = event {
+                        if let ViewEvent::PopupWindow { popup_id, url, window_id, popup_token } = event {
                             let new_id = ViewId(self.next_view);
                             self.next_view += 1;
                             if let Some(slot) = children.slot_mut(&()) {
@@ -704,7 +711,11 @@ impl BrowserViews {
                             state.queued.push(ViewOp::AdoptPopup { popup_id, view_id: new_id.0 });
                             self.views.push(View::new(new_id, state));
                             if let Some(parent) = self.views.iter_mut().find(|v| v.id == ViewId(view)) {
-                                parent.state.popup_views.push((new_id, url));
+                                parent.state.popup_views.push(PopupView {
+                                    view_id: new_id,
+                                    url,
+                                    popup_token,
+                                });
                             }
                             changed = true;
                         } else {

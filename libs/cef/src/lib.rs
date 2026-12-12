@@ -447,6 +447,16 @@ impl Browser {
         Err(Error::new("CEF is unavailable on this platform"))
     }
 
+    pub fn set_popup_document_script(&self, _script: Option<String>) {}
+
+    pub fn popup_token(&self) -> Option<String> {
+        None
+    }
+
+    pub fn adopted_document_script(&self) -> Option<String> {
+        None
+    }
+
     pub fn execute_javascript(&mut self, _code: &str) -> Result<()> {
         Ok(())
     }

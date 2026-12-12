@@ -258,6 +258,10 @@ impl Page {
                 browser.ime_cancel_composition()
             }
             ViewOp::CaptureLost => browser.send_capture_lost_event(),
+            ViewOp::SetPopupDocumentScript { script } => {
+                browser.set_popup_document_script(script);
+                Ok(())
+            }
             _ => Ok(()),
         };
     }
@@ -911,7 +915,12 @@ impl App {
             let page = &mut self.pages[at];
             page.view = None;
             page.popup_id = Some(popup_id);
+            let popup_token = popup_browser.popup_token();
+            let document_setup = popup_browser
+                .adopted_document_script()
+                .and_then(|script| popup_browser.add_document_start_script(&script.serialize_json()).ok());
             page.browser = Some(popup_browser);
+            page.document_setup = document_setup;
             page.shown = None;
             page.error = None;
             page.error_sent = false;
@@ -919,7 +928,7 @@ impl App {
             page.last_ime_caret = None;
             page.devtools_port_sent = false;
             let window_id = page.window.window_id().id();
-            Self::send(parent_view, ViewEvent::PopupWindow { popup_id, url, window_id });
+            Self::send(parent_view, ViewEvent::PopupWindow { popup_id, url, window_id, popup_token });
         }
     }
 }

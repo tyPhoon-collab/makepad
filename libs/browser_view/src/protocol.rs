@@ -82,6 +82,8 @@ pub enum ViewOp {
     PermissionResult { request_id: u64, granted: bool },
     /// Answer a pending context menu request (`command_id == None` cancels).
     ContextMenuResult { request_id: u64, command_id: Option<i32> },
+    /// Set the `document_start` script template used for child popup windows.
+    SetPopupDocumentScript { script: Option<String> },
 }
 
 /// From the browser host to the owner.
@@ -95,7 +97,7 @@ pub enum ViewEvent {
     /// The page asked for a new window.
     Popup { url: String },
     /// The page opened a live popup browser (`window.opener` preserved).
-    PopupWindow { popup_id: u64, url: String, window_id: usize },
+    PopupWindow { popup_id: u64, url: String, window_id: usize, popup_token: Option<String> },
     /// A URL intended for the host OS (such as `mailto:` or `tel:`).
     ExternalUrl { url: String },
     /// The page asked to open or save a file (`mode`: 0=open, 1=multi, 2=folder, 3=save).
@@ -188,6 +190,7 @@ mod tests {
             ViewOp::AuthResult { request_id: 9, username: Some("alice".into()), password: "pw".into() },
             ViewOp::PermissionResult { request_id: 10, granted: true },
             ViewOp::ContextMenuResult { request_id: 11, command_id: Some(100) },
+            ViewOp::SetPopupDocumentScript { script: Some("console.log(1)".into()) },
         ] {
             let json = op_to_json(3, &op);
             assert_eq!(parse_op(&json), Some((3, op)));
@@ -203,7 +206,7 @@ mod tests {
             ViewEvent::Evaluated { id: 7, ok: true, value: "2".into() },
             ViewEvent::ImeCaret { x: 10, y: 20, width: 8, height: 18 },
             ViewEvent::DevToolsReady { port: 9222 },
-            ViewEvent::PopupWindow { popup_id: 2, url: "https://auth.example".into(), window_id: 4 },
+            ViewEvent::PopupWindow { popup_id: 2, url: "https://auth.example".into(), window_id: 4, popup_token: Some("abc".into()) },
             ViewEvent::ExternalUrl { url: "mailto:user@example.com".into() },
             ViewEvent::FileDialog { request_id: 4, mode: 1, title: "Pick".into(), default_path: "".into(), accept_filters: vec![".png".into()] },
             ViewEvent::DownloadRequested { download_id: 7, suggested_name: "a.zip".into(), url: "https://example.com/a.zip".into() },

@@ -334,6 +334,7 @@ struct CefApi {
     cef_string_list_append:
         unsafe extern "C" fn(list: ffi::cef_string_list_t, value: *const ffi::cef_string_t),
     cef_string_list_free: unsafe extern "C" fn(list: ffi::cef_string_list_t),
+    cef_dictionary_value_create: unsafe extern "C" fn() -> *mut ffi::cef_dictionary_value_t,
 }
 
 #[cfg(target_os = "macos")]
@@ -443,6 +444,11 @@ struct SharedBrowserState {
     popup_browsers: Mutex<Vec<Browser>>,
     /// Parent state when this state belongs to a pending OSR popup browser.
     popup_parent: Mutex<Option<(Arc<SharedBrowserState>, bool)>>,
+    /// Template for `document_start` script injected into child popups.
+    popup_document_script: Mutex<Option<String>>,
+    /// Concrete `document_start` script and token assigned to this popup browser.
+    popup_token: Mutex<Option<String>>,
+    adopted_document_script: Mutex<Option<String>>,
     accelerated: AtomicBool,
     closed: AtomicBool,
     next_dialog_id: AtomicU64,
@@ -1228,6 +1234,10 @@ fn runtime() -> Result<&'static Runtime> {
                 cef_string_list_alloc: load_symbol(&library, b"cef_string_list_alloc\0")?,
                 cef_string_list_append: load_symbol(&library, b"cef_string_list_append\0")?,
                 cef_string_list_free: load_symbol(&library, b"cef_string_list_free\0")?,
+                cef_dictionary_value_create: load_symbol(
+                    &library,
+                    b"cef_dictionary_value_create\0",
+                )?,
             }
         };
 
@@ -3114,6 +3124,33 @@ unsafe extern "system" fn browser_process_on_schedule_message_pump_work(
     schedule_pump_work(delay_ms);
 }
 
+fn generate_popup_token() -> String {
+    let mut bytes = [0u8; 16];
+    #[cfg(unix)]
+    let filled = std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut bytes))
+        .is_ok();
+    #[cfg(not(unix))]
+    let filled = false;
+    if !filled {
+        static COUNTER: AtomicU64 = AtomicU64::new(1);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let seq = u128::from(COUNTER.fetch_add(1, Ordering::Relaxed));
+        let pid = u128::from(std::process::id());
+        let val = nanos ^ (seq << 64) ^ (pid << 32);
+        bytes = val.to_ne_bytes();
+    }
+    let mut out = String::with_capacity(32);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
 unsafe extern "system" fn app_add_ref(self_: *mut ffi::cef_base_ref_counted_t) {
     let app = self_ as *mut AppHandler;
     (*app).ref_count.fetch_add(1, Ordering::Relaxed);
@@ -4946,7 +4983,7 @@ unsafe extern "system" fn life_span_on_before_popup(
     window_info: *mut ffi::cef_window_info_t,
     client: *mut *mut ffi::cef_client_t,
     _settings: *mut ffi::cef_browser_settings_t,
-    _extra_info: *mut *mut ffi::cef_dictionary_value_t,
+    extra_info: *mut *mut ffi::cef_dictionary_value_t,
     _no_javascript_access: *mut c_int,
 ) -> c_int {
     release_param(browser);
@@ -4986,6 +5023,32 @@ unsafe extern "system" fn life_span_on_before_popup(
             state.clone(),
             accelerated,
         ));
+        if let Some(template) = state.popup_document_script.lock().unwrap().clone() {
+            *child_state.popup_document_script.lock().unwrap() = Some(template.clone());
+            let token = generate_popup_token();
+            let script = template.replace("__MAKEPAD_POPUP_TOKEN__", &token);
+            if !extra_info.is_null() {
+                if let Ok(rt) = runtime() {
+                    let dict = (rt.api.cef_dictionary_value_create)();
+                    if !dict.is_null() {
+                        if let (Some(set_string), Ok(key), Ok(val)) = (
+                            (*dict).set_string,
+                            CefString::new(&rt.api, "document_start_script"),
+                            CefString::new(&rt.api, &script),
+                        ) {
+                            let key_raw = key.raw();
+                            let val_raw = val.raw();
+                            set_string(dict, &key_raw, &val_raw);
+                            *extra_info = dict;
+                        } else {
+                            release_ref_counted(&mut (*dict).base as *mut _);
+                        }
+                    }
+                }
+            }
+            *child_state.popup_token.lock().unwrap() = Some(token);
+            *child_state.adopted_document_script.lock().unwrap() = Some(script);
+        }
         let child_client = ClientHandler::allocate_for_state(child_state);
         *client = &mut (*child_client).cef_client;
         configure_windowless_info(window_info, width, height, accelerated);
@@ -7311,6 +7374,18 @@ impl Browser {
         // Chromium accepts the registration without Page.enable but does not
         // execute the registered script on navigation.
         self.request_devtools(ID, message, Some(r#"{"id":2147483645,"method":"Page.enable"}"#))
+    }
+
+    pub fn set_popup_document_script(&self, script: Option<String>) {
+        *self.state.popup_document_script.lock().unwrap() = script;
+    }
+
+    pub fn popup_token(&self) -> Option<String> {
+        self.state.popup_token.lock().unwrap().clone()
+    }
+
+    pub fn adopted_document_script(&self) -> Option<String> {
+        self.state.adopted_document_script.lock().unwrap().clone()
     }
 
     /// Queues JavaScript on the browser's main frame.
