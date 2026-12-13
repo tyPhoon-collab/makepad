@@ -4970,6 +4970,18 @@ unsafe fn configure_windowless_info(
     }
 }
 
+fn is_blank_popup_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let Some(prefix) = trimmed.get(..11) else {
+        return false;
+    };
+    prefix.eq_ignore_ascii_case("about:blank")
+        && matches!(trimmed.as_bytes().get(11), None | Some(b'?') | Some(b'#'))
+}
+
 unsafe extern "system" fn life_span_on_before_popup(
     self_: *mut ffi::cef_life_span_handler_t,
     browser: *mut ffi::cef_browser_t,
@@ -4996,7 +5008,11 @@ unsafe extern "system" fn life_span_on_before_popup(
         state.nav_gen.fetch_add(1, Ordering::AcqRel);
         return 1;
     }
-    if target_disposition == ffi::CEF_WOD_NEW_POPUP && !window_info.is_null() && !client.is_null()
+    // Blank targets (`window.open('about:blank', '_blank')` / `window.open('', '_blank')`)
+    // need a live child browser so callers can script the returned Window (e.g. `win.location.href = ...`).
+    if (target_disposition == ffi::CEF_WOD_NEW_POPUP || is_blank_popup_url(&url))
+        && !window_info.is_null()
+        && !client.is_null()
     {
         let parent_view = state.view();
         let (width, height) = if !popup_features.is_null() {
@@ -8072,6 +8088,19 @@ mod tests {
         assert!(!is_external_app_url("mailto:"));
         assert!(!is_external_app_url("/relative/path:1"));
         assert!(!is_external_app_url("mailto:user@example.com\n"));
+    }
+
+    #[test]
+    fn blank_popup_url_matches_empty_and_about_blank() {
+        assert!(is_blank_popup_url(""));
+        assert!(is_blank_popup_url("   "));
+        assert!(is_blank_popup_url("about:blank"));
+        assert!(is_blank_popup_url("ABOUT:BLANK"));
+        assert!(is_blank_popup_url("about:blank#section"));
+        assert!(is_blank_popup_url("about:blank?foo=1"));
+        assert!(!is_blank_popup_url("about:blanket"));
+        assert!(!is_blank_popup_url("about:settings"));
+        assert!(!is_blank_popup_url("https://example.com"));
     }
 
     #[cfg(target_os = "macos")]
