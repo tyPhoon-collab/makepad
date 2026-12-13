@@ -1,3 +1,4 @@
+use super::keys::{BACKSPACE, DELETE};
 use std::collections::HashMap;
 
 #[derive(Default)]
@@ -19,12 +20,18 @@ impl ImeKeyEvent {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum KeyDown {
+    Suppress,
+    Press,
+    Repeat,
+}
+
 #[derive(Default)]
 pub(crate) struct ImeKeyboard {
     // AppKit can dispatch another event synchronously from an input callback.
     events: Vec<ImeKeyEvent>,
-    // Whether the initial physical press reached Makepad. Keep its release paired
-    // even if composition starts or ends during key repeat.
+    // Whether Makepad received a press and needs its matching release.
     presses: HashMap<u16, bool>,
 }
 
@@ -74,15 +81,26 @@ impl ImeKeyboard {
         }
     }
 
-    pub(crate) fn end_key_down(&mut self, key: u16, repeat: bool) -> bool {
-        let consumed = self.events.pop().unwrap_or_default().consumed();
-        let forwarded = if repeat {
-            *self.presses.entry(key).or_insert(!consumed)
-        } else {
+    pub(crate) fn end_key_down(&mut self, key: u16, repeat: bool) -> KeyDown {
+        let event = self.events.pop().unwrap_or_default();
+        let consumed = event.consumed();
+        if !repeat {
             self.presses.insert(key, !consumed);
-            !consumed
-        };
-        forwarded && !consumed
+            return if consumed { KeyDown::Suppress } else { KeyDown::Press };
+        }
+
+        let pressed = self.presses.entry(key).or_insert(!consumed);
+        if consumed {
+            KeyDown::Suppress
+        } else if *pressed {
+            KeyDown::Repeat
+        } else if matches!(key, BACKSPACE | DELETE) && !event.composition {
+            // The IME owned the physical press. Start a new sequence for the app.
+            *pressed = true;
+            KeyDown::Press
+        } else {
+            KeyDown::Suppress
+        }
     }
 
     pub(crate) fn key_up(&mut self, key: u16) -> bool {
@@ -92,12 +110,11 @@ impl ImeKeyboard {
 
 #[cfg(test)]
 mod tests {
-    use super::ImeKeyboard;
+    use super::{ImeKeyboard, KeyDown, BACKSPACE, DELETE};
 
     const VIEW: usize = 1;
     const RETURN: u16 = 36;
     const ESCAPE: u16 = 53;
-    const BACKSPACE: u16 = 51;
 
     fn begin(ime: &mut ImeKeyboard, marked: bool) {
         ime.begin_key_down();
@@ -109,13 +126,13 @@ mod tests {
         let mut ime = ImeKeyboard::default();
         ime.begin_key_down();
         ime.composition_changed(VIEW);
-        assert!(ime.end_key_down(RETURN, false));
+        assert_eq!(ime.end_key_down(RETURN, false), KeyDown::Press);
         assert!(ime.key_up(RETURN));
 
         begin(&mut ime, false);
         ime.composition_changed(VIEW + 1);
         ime.end_input_context(VIEW, true, false);
-        assert!(ime.end_key_down(RETURN, false));
+        assert_eq!(ime.end_key_down(RETURN, false), KeyDown::Press);
     }
 
     #[test]
@@ -123,12 +140,12 @@ mod tests {
         let mut ime = ImeKeyboard::default();
         begin(&mut ime, false);
         ime.end_input_context(VIEW, true, false);
-        assert!(ime.end_key_down(0, false));
+        assert_eq!(ime.end_key_down(0, false), KeyDown::Press);
         assert!(ime.key_up(0));
 
         begin(&mut ime, true);
         ime.end_input_context(VIEW, false, true);
-        assert!(ime.end_key_down(9, false));
+        assert_eq!(ime.end_key_down(9, false), KeyDown::Press);
         assert!(ime.key_up(9));
     }
 
@@ -138,7 +155,7 @@ mod tests {
         begin(&mut ime, true);
         ime.composition_changed(VIEW);
         ime.end_input_context(VIEW, false, false);
-        assert!(ime.end_key_down(9, false));
+        assert_eq!(ime.end_key_down(9, false), KeyDown::Press);
         assert!(ime.key_up(9));
     }
 
@@ -148,13 +165,13 @@ mod tests {
         begin(&mut ime, true);
         ime.composition_changed(VIEW);
         ime.end_input_context(VIEW, true, false);
-        assert!(!ime.end_key_down(RETURN, false));
+        assert_eq!(ime.end_key_down(RETURN, false), KeyDown::Suppress);
         assert!(!ime.key_up(RETURN));
 
         begin(&mut ime, false);
         ime.command(VIEW, false);
         ime.end_input_context(VIEW, true, false);
-        assert!(ime.end_key_down(RETURN, false));
+        assert_eq!(ime.end_key_down(RETURN, false), KeyDown::Press);
         assert!(ime.key_up(RETURN));
     }
 
@@ -165,7 +182,7 @@ mod tests {
         ime.committed(VIEW);
         ime.command(VIEW, false);
         ime.end_input_context(VIEW, false, false);
-        assert!(!ime.end_key_down(RETURN, false));
+        assert_eq!(ime.end_key_down(RETURN, false), KeyDown::Suppress);
         assert!(!ime.key_up(RETURN));
     }
 
@@ -175,13 +192,34 @@ mod tests {
         begin(&mut ime, true);
         ime.composition_changed(VIEW);
         ime.end_input_context(VIEW, true, false);
-        assert!(!ime.end_key_down(BACKSPACE, false));
+        assert_eq!(ime.end_key_down(BACKSPACE, false), KeyDown::Suppress);
         assert!(!ime.key_up(BACKSPACE));
 
         begin(&mut ime, false);
         ime.command(VIEW, false);
         ime.end_input_context(VIEW, true, false);
-        assert!(ime.end_key_down(BACKSPACE, false));
+        assert_eq!(ime.end_key_down(BACKSPACE, false), KeyDown::Press);
+    }
+
+    #[test]
+    fn held_delete_reaches_the_app_only_after_preedit_ends() {
+        for key in [BACKSPACE, DELETE] {
+            let mut ime = ImeKeyboard::default();
+            for (repeat, marked) in [(false, true), (true, false)] {
+                begin(&mut ime, true);
+                ime.composition_changed(VIEW);
+                ime.end_input_context(VIEW, true, marked);
+                assert_eq!(ime.end_key_down(key, repeat), KeyDown::Suppress);
+            }
+
+            for expected in [KeyDown::Press, KeyDown::Repeat] {
+                begin(&mut ime, false);
+                ime.command(VIEW, false);
+                ime.end_input_context(VIEW, true, false);
+                assert_eq!(ime.end_key_down(key, true), expected);
+            }
+            assert!(ime.key_up(key));
+        }
     }
 
     #[test]
@@ -191,7 +229,7 @@ mod tests {
             begin(&mut ime, before);
             ime.composition_changed(VIEW);
             ime.end_input_context(VIEW, true, after);
-            assert!(!ime.end_key_down(0, false));
+            assert_eq!(ime.end_key_down(0, false), KeyDown::Suppress);
             assert!(!ime.key_up(0));
         }
     }
@@ -203,7 +241,7 @@ mod tests {
         ime.composition_changed(VIEW);
         ime.command(VIEW, false);
         ime.end_input_context(VIEW, true, false);
-        assert!(ime.end_key_down(RETURN, false));
+        assert_eq!(ime.end_key_down(RETURN, false), KeyDown::Press);
         assert!(ime.key_up(RETURN));
     }
 
@@ -213,7 +251,7 @@ mod tests {
         begin(&mut ime, true);
         ime.command(VIEW, false);
         ime.end_input_context(VIEW, true, true);
-        assert!(ime.end_key_down(9, false));
+        assert_eq!(ime.end_key_down(9, false), KeyDown::Press);
         assert!(ime.key_up(9));
     }
 
@@ -227,13 +265,13 @@ mod tests {
             }
             ime.composition_changed(VIEW);
             ime.end_input_context(VIEW, true, false);
-            assert!(!ime.end_key_down(ESCAPE, false));
+            assert_eq!(ime.end_key_down(ESCAPE, false), KeyDown::Suppress);
             assert!(!ime.key_up(ESCAPE));
 
             begin(&mut ime, false);
             ime.command(VIEW, true);
             ime.end_input_context(VIEW, true, false);
-            assert!(ime.end_key_down(ESCAPE, false));
+            assert_eq!(ime.end_key_down(ESCAPE, false), KeyDown::Press);
             assert!(ime.key_up(ESCAPE));
         }
     }
@@ -245,7 +283,7 @@ mod tests {
         ime.command(VIEW, true);
         ime.composition_changed(VIEW);
         ime.end_input_context(VIEW, false, false);
-        assert!(!ime.end_key_down(ESCAPE, false));
+        assert_eq!(ime.end_key_down(ESCAPE, false), KeyDown::Suppress);
         assert!(!ime.key_up(ESCAPE));
     }
 
@@ -256,12 +294,12 @@ mod tests {
             begin(&mut ime, true);
             ime.composition_changed(VIEW);
             ime.end_input_context(VIEW, true, false);
-            assert!(!ime.end_key_down(key, false));
+            assert_eq!(ime.end_key_down(key, false), KeyDown::Suppress);
 
             begin(&mut ime, false);
             ime.command(VIEW, key == ESCAPE);
             ime.end_input_context(VIEW, true, false);
-            assert!(!ime.end_key_down(key, true));
+            assert_eq!(ime.end_key_down(key, true), KeyDown::Suppress);
             assert!(!ime.key_up(key));
         }
     }
@@ -271,12 +309,12 @@ mod tests {
         let mut ime = ImeKeyboard::default();
         begin(&mut ime, false);
         ime.end_input_context(VIEW, true, false);
-        assert!(ime.end_key_down(0, false));
+        assert_eq!(ime.end_key_down(0, false), KeyDown::Press);
 
         begin(&mut ime, false);
         ime.composition_changed(VIEW);
         ime.end_input_context(VIEW, true, true);
-        assert!(!ime.end_key_down(0, true));
+        assert_eq!(ime.end_key_down(0, true), KeyDown::Suppress);
         assert!(ime.key_up(0));
     }
 
@@ -290,10 +328,10 @@ mod tests {
         ime.begin_input_context(VIEW + 1, false);
         ime.command(VIEW + 1, false);
         ime.end_input_context(VIEW + 1, true, false);
-        assert!(ime.end_key_down(RETURN, false));
+        assert_eq!(ime.end_key_down(RETURN, false), KeyDown::Press);
 
         ime.end_input_context(VIEW, true, false);
-        assert!(!ime.end_key_down(ESCAPE, false));
+        assert_eq!(ime.end_key_down(ESCAPE, false), KeyDown::Suppress);
         assert!(ime.key_up(RETURN));
         assert!(!ime.key_up(ESCAPE));
     }
@@ -303,11 +341,11 @@ mod tests {
         let mut ime = ImeKeyboard::default();
         begin(&mut ime, true);
         ime.end_input_context(VIEW, true, true);
-        assert!(!ime.end_key_down(ESCAPE, false));
+        assert_eq!(ime.end_key_down(ESCAPE, false), KeyDown::Suppress);
 
         begin(&mut ime, false);
         ime.end_input_context(VIEW, false, false);
-        assert!(ime.end_key_down(ESCAPE, false));
+        assert_eq!(ime.end_key_down(ESCAPE, false), KeyDown::Press);
         assert!(ime.key_up(ESCAPE));
         assert!(ime.key_up(RETURN));
     }

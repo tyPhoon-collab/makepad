@@ -5,6 +5,9 @@ use makepad_apple_sys::*;
 use crate::types::input::*;
 use makepad_key_code::KeyCode;
 
+pub(super) const BACKSPACE: u16 = 0x33;
+pub(super) const DELETE: u16 = 0x75;
+
 /// `mods` bits of an `NSEventModifierFlags` word.
 pub fn modifier_bits(flags: u64) -> u32 {
     let mut bits = 0;
@@ -102,7 +105,7 @@ pub fn get_event_keycode(event: ObjcId) -> Option<KeyCode> {
         0x30 => KeyCode::Tab,
         0x31 => KeyCode::Space,
         0x32 => KeyCode::Backtick,
-        0x33 => KeyCode::Backspace,
+        BACKSPACE => KeyCode::Backspace,
         //0x34 => unkown,
         0x35 => KeyCode::Escape,
         //0x36 => KeyCode::RLogo,
@@ -169,7 +172,7 @@ pub fn get_event_keycode(event: ObjcId) -> Option<KeyCode> {
         0x72 => KeyCode::Insert,
         0x73 => KeyCode::Home,
         0x74 => KeyCode::PageUp,
-        0x75 => KeyCode::Delete,
+        DELETE => KeyCode::Delete,
         0x76 => KeyCode::F4,
         0x77 => KeyCode::End,
         0x78 => KeyCode::F2,

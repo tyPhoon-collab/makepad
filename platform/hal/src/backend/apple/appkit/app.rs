@@ -3,7 +3,7 @@
 //! os/apple/macos/macos_app.rs (`MacosApp`) and the platform-op handlers of macos.rs.
 
 use super::classes::Classes;
-use super::ime::ImeKeyboard;
+use super::ime::{ImeKeyboard, KeyDown};
 use super::keys;
 use super::window::{self, focus_allowed, Win};
 use super::{lock, Op, Shared};
@@ -522,8 +522,8 @@ unsafe fn process_ns_event(event: ObjcId) {
         NSEventType::NSKeyDown => {
             let native_key: u16 = msg_send![event, keyCode];
             let repeat: bool = msg_send![event, isARepeat];
-            let forward = a.ime.borrow_mut().end_key_down(native_key, repeat);
-            if a.menu_command_fired.get() || !forward {
+            let action = a.ime.borrow_mut().end_key_down(native_key, repeat);
+            if a.menu_command_fired.get() || action == KeyDown::Suppress {
                 // an IME-owned press (Escape release included) must not dismiss a containing modal
                 return;
             }
@@ -536,7 +536,7 @@ unsafe fn process_ns_event(event: ObjcId) {
                     win.paste(&nsstring_to_string(string));
                 }
             }
-            win.key(key.to_index(), repeat, mods, true);
+            win.key(key.to_index(), action == KeyDown::Repeat, mods, true);
         }
         NSEventType::NSFlagsChanged => {
             let mods = keys::event_mods(event);
