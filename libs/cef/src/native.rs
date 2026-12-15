@@ -589,6 +589,7 @@ struct NavState {
     title: String,
     url: String,
     loading: bool,
+    loading_progress: f64,
     can_go_back: bool,
     can_go_forward: bool,
 }
@@ -4649,6 +4650,23 @@ unsafe extern "system" fn display_on_title_change(
     (*handler).state.update_nav(|nav| nav.title = title);
 }
 
+unsafe extern "system" fn display_on_loading_progress_change(
+    self_: *mut ffi::cef_display_handler_t,
+    browser: *mut ffi::cef_browser_t,
+    progress: f64,
+) {
+    release_param(browser);
+    let handler = self_ as *mut DisplayHandler;
+    let progress = if progress.is_finite() {
+        progress.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (*handler).state.update_nav(|nav| {
+        nav.loading_progress = progress;
+    });
+}
+
 /// Console messages the embedder may take. A page that logs in a loop
 /// costs this many strings and no more.
 const CONSOLE_KEEP: usize = 256;
@@ -4853,7 +4871,13 @@ unsafe extern "system" fn load_on_loading_state_change(
     release_param(browser);
     let handler = self_ as *mut LoadHandler;
     (*handler).state.update_nav(|nav| {
+        let was_loading = nav.loading;
         nav.loading = is_loading != 0;
+        if nav.loading && !was_loading {
+            nav.loading_progress = 0.0;
+        } else if !nav.loading {
+            nav.loading_progress = 1.0;
+        }
         nav.can_go_back = can_go_back != 0;
         nav.can_go_forward = can_go_forward != 0;
     });
@@ -5822,7 +5846,7 @@ impl DisplayHandler {
                 on_status_message: None,
                 on_console_message: Some(display_on_console_message),
                 on_auto_resize: None,
-                on_loading_progress_change: None,
+                on_loading_progress_change: Some(display_on_loading_progress_change),
                 on_cursor_change: None,
                 on_media_access_change: None,
                 on_contents_bounds_change: None,
@@ -6758,6 +6782,10 @@ impl Browser {
 
     pub fn is_loading(&self) -> bool {
         self.state.nav().loading
+    }
+
+    pub fn loading_progress(&self) -> f64 {
+        self.state.nav().loading_progress
     }
 
     pub fn can_go_back(&self) -> bool {

@@ -57,6 +57,7 @@ pub struct ViewState {
     pub title: String,
     pub url: String,
     pub loading: bool,
+    pub loading_progress: f64,
     pub can_go_back: bool,
     pub can_go_forward: bool,
     /// The committed main-frame navigation.
@@ -398,6 +399,7 @@ impl BrowserViews {
             view.state.url = url.clone();
             view.state.title.clear();
             view.state.loading = true;
+            view.state.loading_progress = 0.0;
         }
         view.state.queued.push(op);
         self.send_queued();
@@ -766,11 +768,12 @@ impl BrowserViews {
                 // A size set before the window existed applies now.
                 view.geometry_dirty = true;
             }
-            ViewEvent::State { title, url, loading, can_go_back, can_go_forward, epoch } => {
+            ViewEvent::State { title, url, loading, loading_progress, can_go_back, can_go_forward, epoch } => {
                 state.navigation_epoch = epoch;
                 state.title = title;
                 state.url = url;
                 state.loading = loading;
+                state.loading_progress = loading_progress;
                 state.can_go_back = can_go_back;
                 state.can_go_forward = can_go_forward;
             }

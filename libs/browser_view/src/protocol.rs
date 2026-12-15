@@ -93,7 +93,7 @@ pub enum ViewEvent {
     Window { window_id: usize },
     /// What the chrome shows, and the committed main-frame navigation
     /// (`epoch`, what frames are stamped with too).
-    State { title: String, url: String, loading: bool, can_go_back: bool, can_go_forward: bool, epoch: u64 },
+    State { title: String, url: String, loading: bool, loading_progress: f64, can_go_back: bool, can_go_forward: bool, epoch: u64 },
     /// The page asked for a new window.
     Popup { url: String },
     /// The page opened a live popup browser (`window.opener` preserved).
@@ -202,7 +202,7 @@ mod tests {
     fn events_round_trip() {
         for event in [
             ViewEvent::Window { window_id: 2 },
-            ViewEvent::State { title: "t".into(), url: "u".into(), loading: true, can_go_back: false, can_go_forward: true, epoch: 3 },
+            ViewEvent::State { title: "t".into(), url: "u".into(), loading: true, loading_progress: 0.5, can_go_back: false, can_go_forward: true, epoch: 3 },
             ViewEvent::Evaluated { id: 7, ok: true, value: "2".into() },
             ViewEvent::ImeCaret { x: 10, y: 20, width: 8, height: 18 },
             ViewEvent::DevToolsReady { port: 9222 },

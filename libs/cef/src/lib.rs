@@ -618,6 +618,10 @@ impl Browser {
         false
     }
 
+    pub fn loading_progress(&self) -> f64 {
+        0.0
+    }
+
     pub fn can_go_back(&self) -> bool {
         false
     }
