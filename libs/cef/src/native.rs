@@ -451,6 +451,7 @@ struct SharedBrowserState {
     adopted_document_script: Mutex<Option<String>>,
     accelerated: AtomicBool,
     closed: AtomicBool,
+    error: Mutex<Option<String>>,
     next_dialog_id: AtomicU64,
     file_dialog_requests: Mutex<Vec<FileDialogRequest>>,
     pending_file_dialogs: Mutex<HashMap<u64, usize>>,
@@ -5174,6 +5175,42 @@ unsafe extern "system" fn request_get_auth_credentials(
     1
 }
 
+unsafe extern "system" fn request_on_render_process_terminated(
+    self_: *mut ffi::cef_request_handler_t,
+    browser: *mut ffi::cef_browser_t,
+    status: c_int,
+    error_code: c_int,
+    error_string: *const ffi::cef_string_t,
+) {
+    release_param(browser);
+    if self_.is_null() {
+        return;
+    }
+    let status_label = match status {
+        0 => "abnormal exit",
+        1 => "killed",
+        2 => "crashed",
+        3 => "out of memory",
+        4 => "launch failed",
+        5 => "integrity failure",
+        _ => "terminated",
+    };
+    let detail = cef_string_to_string(error_string);
+    let message = if detail.is_empty() {
+        format!("render process {status_label} (status={status}, code={error_code})")
+    } else {
+        format!("render process {status_label} (status={status}, code={error_code}): {detail}")
+    };
+    say!("[makepad-cef] {message}");
+    let handler = self_ as *mut RequestHandler;
+    let state: &SharedBrowserState = &(*handler).state;
+    let mut slot = state.error.lock().unwrap();
+    if slot.is_none() {
+        *slot = Some(message);
+    }
+    state.nav_gen.fetch_add(1, Ordering::AcqRel);
+}
+
 impl RequestHandler {
     fn allocate(state: Arc<SharedBrowserState>) -> *mut RequestHandler {
         Box::into_raw(Box::new(Self {
@@ -5194,7 +5231,7 @@ impl RequestHandler {
                 on_render_view_ready: None,
                 on_render_process_unresponsive: None,
                 on_render_process_responsive: None,
-                on_render_process_terminated: None,
+                on_render_process_terminated: Some(request_on_render_process_terminated),
                 on_document_available_in_main_frame: None,
             },
             ref_count: AtomicUsize::new(1),
@@ -6342,7 +6379,11 @@ impl Browser {
 
     /// The latest error from queued native work (including browser creation).
     pub fn take_error(&mut self) -> Option<String> {
-        self.error.lock().unwrap().take()
+        self.error
+            .lock()
+            .unwrap()
+            .take()
+            .or_else(|| self.state.error.lock().unwrap().take())
     }
 
     fn with_browser(&self, f: impl FnOnce(*mut ffi::cef_browser_t) -> Result<()> + Send + 'static) -> Result<()> {

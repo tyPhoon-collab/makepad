@@ -1512,7 +1512,15 @@ pub struct cef_request_handler_t {
     pub on_render_view_ready: cef_unused_callback_t,
     pub on_render_process_unresponsive: cef_unused_callback_t,
     pub on_render_process_responsive: cef_unused_callback_t,
-    pub on_render_process_terminated: cef_unused_callback_t,
+    pub on_render_process_terminated: Option<
+        unsafe extern "system" fn(
+            self_: *mut cef_request_handler_t,
+            browser: *mut cef_browser_t,
+            status: c_int,
+            error_code: c_int,
+            error_string: *const cef_string_t,
+        ),
+    >,
     pub on_document_available_in_main_frame: cef_unused_callback_t,
 }
 
