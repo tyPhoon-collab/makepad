@@ -341,14 +341,18 @@ impl Page {
                 if !cef_input::page_takes_key_down(key, &mut self.pasted_text) {
                     return;
                 }
-                // macOS windowless CEF does not trigger paste from RAWKEYDOWN Cmd+V alone.
-                if cfg!(target_os = "macos")
-                    && key.key_code == KeyCode::KeyV
-                    && (key.modifiers.control || key.modifiers.logo)
-                    && !key.modifiers.alt
-                {
-                    let _ = browser.paste();
-                    return;
+                // macOS windowless CEF does not trigger AppKit Edit menu shortcuts
+                // (Select All, Undo, Redo, Paste) from RAWKEYDOWN alone.
+                if cfg!(target_os = "macos") {
+                    if let Some(command) = macos_edit_command(key) {
+                        let _ = match command {
+                            MacosEditCommand::Paste => browser.paste(),
+                            MacosEditCommand::SelectAll => browser.select_all(),
+                            MacosEditCommand::Undo => browser.undo(),
+                            MacosEditCommand::Redo => browser.redo(),
+                        };
+                        return;
+                    }
                 }
                 let modifiers = cef_input::key_event_modifiers(key);
                 let (windows_key_code, native_key_code) = (cef_input::windows_key_code(key.key_code), cef_input::native_key_code(key.key_code));
@@ -400,11 +404,61 @@ impl Page {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MacosEditCommand {
+    Paste,
+    SelectAll,
+    Undo,
+    Redo,
+}
+
+fn macos_edit_command(key: &KeyEvent) -> Option<MacosEditCommand> {
+    if key.modifiers.alt {
+        return None;
+    }
+    if key.key_code == KeyCode::KeyV && (key.modifiers.control || key.modifiers.logo) {
+        return Some(MacosEditCommand::Paste);
+    }
+    if !key.modifiers.logo || key.modifiers.control {
+        return None;
+    }
+    match (key.key_code, key.modifiers.shift) {
+        (KeyCode::KeyA, false) => Some(MacosEditCommand::SelectAll),
+        (KeyCode::KeyZ, false) => Some(MacosEditCommand::Undo),
+        (KeyCode::KeyZ, true) => Some(MacosEditCommand::Redo),
+        _ => None,
+    }
+}
+
 fn typed_char_event(text: &TextInputEvent, composing: bool) -> Option<(i32, u16)> {
     if composing || text.was_paste {
         return None;
     }
     cef_input::char_event_data(&text.input)
+}
+
+#[test]
+fn macos_edit_command_matches_standard_shortcuts() {
+    let key = |key_code, modifiers| KeyEvent {
+        key_code,
+        modifiers,
+        is_repeat: false,
+        time: 0.0,
+    };
+    let logo = KeyModifiers { logo: true, ..Default::default() };
+    let logo_shift = KeyModifiers { logo: true, shift: true, ..Default::default() };
+    let ctrl = KeyModifiers { control: true, ..Default::default() };
+    let logo_alt = KeyModifiers { logo: true, alt: true, ..Default::default() };
+    assert_eq!(macos_edit_command(&key(KeyCode::KeyA, logo)), Some(MacosEditCommand::SelectAll));
+    assert_eq!(macos_edit_command(&key(KeyCode::KeyA, logo_shift)), None);
+    assert_eq!(macos_edit_command(&key(KeyCode::KeyA, ctrl)), None);
+    assert_eq!(macos_edit_command(&key(KeyCode::KeyA, logo_alt)), None);
+    assert_eq!(macos_edit_command(&key(KeyCode::KeyZ, logo)), Some(MacosEditCommand::Undo));
+    assert_eq!(macos_edit_command(&key(KeyCode::KeyZ, logo_shift)), Some(MacosEditCommand::Redo));
+    assert_eq!(macos_edit_command(&key(KeyCode::KeyZ, ctrl)), None);
+    assert_eq!(macos_edit_command(&key(KeyCode::KeyV, logo)), Some(MacosEditCommand::Paste));
+    assert_eq!(macos_edit_command(&key(KeyCode::KeyV, ctrl)), Some(MacosEditCommand::Paste));
+    assert_eq!(macos_edit_command(&key(KeyCode::KeyV, logo_alt)), None);
 }
 
 #[test]

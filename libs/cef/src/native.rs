@@ -7234,6 +7234,30 @@ impl Browser {
         })
     }
 
+    /// The page's own Select All command on the focused frame.
+    pub fn select_all(&mut self) -> Result<()> {
+        self.with_focused_frame(move |frame| unsafe {
+            (*frame).select_all.ok_or_else(|| Error::new("cef_frame_t::select_all missing"))?(frame);
+            Ok(())
+        })
+    }
+
+    /// The page's own Undo command on the focused frame.
+    pub fn undo(&mut self) -> Result<()> {
+        self.with_focused_frame(move |frame| unsafe {
+            (*frame).undo.ok_or_else(|| Error::new("cef_frame_t::undo missing"))?(frame);
+            Ok(())
+        })
+    }
+
+    /// The page's own Redo command on the focused frame.
+    pub fn redo(&mut self) -> Result<()> {
+        self.with_focused_frame(move |frame| unsafe {
+            (*frame).redo.ok_or_else(|| Error::new("cef_frame_t::redo missing"))?(frame);
+            Ok(())
+        })
+    }
+
     /// What the page wrote to its console since the last take, oldest
     /// first: `console.log` and its siblings, and the errors Chromium
     /// reports there. The answers to [`Self::evaluate_javascript`] are

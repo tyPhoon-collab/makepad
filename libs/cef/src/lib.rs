@@ -481,6 +481,18 @@ impl Browser {
         Ok(())
     }
 
+    pub fn select_all(&mut self) -> Result<()> {
+        Ok(())
+    }
+
+    pub fn undo(&mut self) -> Result<()> {
+        Ok(())
+    }
+
+    pub fn redo(&mut self) -> Result<()> {
+        Ok(())
+    }
+
     pub fn take_context_menu_requests(&mut self) -> Vec<ContextMenuRequest> {
         Vec::new()
     }
