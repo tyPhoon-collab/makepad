@@ -1093,11 +1093,12 @@ pub fn app_main() {
         panic!("CEF prepare failed: {err}");
     }
     let cx = Rc::new(RefCell::new(Cx::new(makepad_widgets::_app_main_event_closure!(App))));
-    let studio_http = makepad_widgets::resolve_studio_http();
-    cx.borrow_mut().init_websockets(&studio_http);
     if makepad_widgets::should_run_stdin_loop_from_env() {
         cx.borrow_mut().in_makepad_studio = true;
+        makepad_widgets::makepad_platform::memory_watchdog::start_stdin_orphan_watchdog();
     }
+    let studio_http = makepad_widgets::resolve_studio_http();
+    cx.borrow_mut().init_websockets(&studio_http);
     cx.borrow_mut().init_cx_os();
     Cx::event_loop(cx.clone());
     drop(cx);
