@@ -827,8 +827,8 @@ impl App {
                 });
                 page.shown = Some(shown);
             }
-            for url in popups {
-                Self::send(view, ViewEvent::Popup { url });
+            for popup in popups {
+                Self::send(view, ViewEvent::Popup { url: popup.url, background: popup.background });
             }
             for url in external_urls {
                 Self::send(view, ViewEvent::ExternalUrl { url });

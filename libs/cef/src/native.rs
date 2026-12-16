@@ -3,7 +3,7 @@ use crate::{
     BootstrapResult, CapturedFrame, CaptureTimestamp, ConsoleMessage, ContextMenuItem,
     ContextMenuRequest, DownloadRequest, DownloadState,
     DownloadUpdate, Error, Evaluation, FileDialogMode, FileDialogRequest, Frame, JsDialogKind,
-    JsDialogRequest, Result, SitePermissionRequest, SITE_PERMISSION_CAMERA,
+    JsDialogRequest, PopupRequest, Result, SitePermissionRequest, SITE_PERMISSION_CAMERA,
     SITE_PERMISSION_DESKTOP_CAPTURE, SITE_PERMISSION_GEOLOCATION, SITE_PERMISSION_MICROPHONE,
     SITE_PERMISSION_OTHER, TEXT_INPUT_MODE_NONE,
 };
@@ -435,9 +435,9 @@ struct SharedBrowserState {
     /// bumps on every change so the embedder can poll cheaply.
     nav: Mutex<NavState>,
     nav_gen: AtomicU64,
-    /// `window.open` / target=_blank requests, cancelled as native popups and
-    /// handed to the embedder to open as tabs.
-    popup_requests: Mutex<Vec<String>>,
+    /// `window.open` / target=_blank / middle-click requests, cancelled as native
+    /// popups and handed to the embedder to open as tabs.
+    popup_requests: Mutex<Vec<PopupRequest>>,
     /// URLs intercepted for the host OS (such as `mailto:` or `tel:`).
     external_url_requests: Mutex<Vec<String>>,
     /// Live popup browsers created with `window.opener` preserved.
@@ -5007,6 +5007,25 @@ fn is_blank_popup_url(url: &str) -> bool {
         && matches!(trimmed.as_bytes().get(11), None | Some(b'?') | Some(b'#'))
 }
 
+fn push_open_url_request(
+    state: &SharedBrowserState,
+    url: String,
+    target_disposition: ffi::cef_window_open_disposition_t,
+) {
+    if is_external_app_url(&url) {
+        state.external_url_requests.lock().unwrap().push(url);
+        state.nav_gen.fetch_add(1, Ordering::AcqRel);
+        return;
+    }
+    if !url.is_empty() {
+        state.popup_requests.lock().unwrap().push(PopupRequest {
+            url,
+            background: target_disposition == ffi::CEF_WOD_NEW_BACKGROUND_TAB,
+        });
+        state.nav_gen.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
 unsafe extern "system" fn life_span_on_before_popup(
     self_: *mut ffi::cef_life_span_handler_t,
     browser: *mut ffi::cef_browser_t,
@@ -5096,8 +5115,7 @@ unsafe extern "system" fn life_span_on_before_popup(
         return 0;
     }
     if !url.is_empty() {
-        state.popup_requests.lock().unwrap().push(url);
-        state.nav_gen.fetch_add(1, Ordering::AcqRel);
+        push_open_url_request(state, url, target_disposition);
     }
     1
 }
@@ -5235,6 +5253,32 @@ unsafe extern "system" fn request_on_render_process_terminated(
     state.nav_gen.fetch_add(1, Ordering::AcqRel);
 }
 
+unsafe extern "system" fn request_on_open_urlfrom_tab(
+    self_: *mut ffi::cef_request_handler_t,
+    browser: *mut ffi::cef_browser_t,
+    frame: *mut ffi::cef_frame_t,
+    target_url: *const ffi::cef_string_t,
+    target_disposition: ffi::cef_window_open_disposition_t,
+    _user_gesture: c_int,
+) -> c_int {
+    release_param(browser);
+    release_param(frame);
+    if !matches!(
+        target_disposition,
+        ffi::CEF_WOD_NEW_FOREGROUND_TAB
+            | ffi::CEF_WOD_NEW_BACKGROUND_TAB
+            | ffi::CEF_WOD_NEW_POPUP
+            | ffi::CEF_WOD_NEW_WINDOW
+    ) {
+        return 0;
+    }
+    let handler = self_ as *mut RequestHandler;
+    let state: &SharedBrowserState = &(*handler).state;
+    let url = cef_string_to_string(target_url);
+    push_open_url_request(state, url, target_disposition);
+    1
+}
+
 impl RequestHandler {
     fn allocate(state: Arc<SharedBrowserState>) -> *mut RequestHandler {
         Box::into_raw(Box::new(Self {
@@ -5247,7 +5291,7 @@ impl RequestHandler {
                     has_at_least_one_ref: Some(request_has_at_least_one_ref),
                 },
                 on_before_browse: Some(request_on_before_browse),
-                on_open_urlfrom_tab: None,
+                on_open_urlfrom_tab: Some(request_on_open_urlfrom_tab),
                 get_resource_request_handler: None,
                 get_auth_credentials: Some(request_get_auth_credentials),
                 on_certificate_error: None,
@@ -6871,7 +6915,7 @@ impl Browser {
     }
 
     /// URLs the page asked to open in a new window (cancelled as popups).
-    pub fn take_popup_requests(&mut self) -> Vec<String> {
+    pub fn take_popup_requests(&mut self) -> Vec<PopupRequest> {
         std::mem::take(&mut *self.state.popup_requests.lock().unwrap())
     }
 
@@ -6931,7 +6975,10 @@ impl Browser {
         }
         match custom_action {
             Some(ContextMenuAction::OpenUrl(url)) => {
-                self.state.popup_requests.lock().unwrap().push(url);
+                self.state.popup_requests.lock().unwrap().push(PopupRequest {
+                    url,
+                    background: false,
+                });
                 self.state.nav_gen.fetch_add(1, Ordering::AcqRel);
             }
             Some(ContextMenuAction::CopyText(text)) => {

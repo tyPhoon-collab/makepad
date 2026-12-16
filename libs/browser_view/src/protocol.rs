@@ -95,7 +95,7 @@ pub enum ViewEvent {
     /// (`epoch`, what frames are stamped with too).
     State { title: String, url: String, loading: bool, loading_progress: f64, can_go_back: bool, can_go_forward: bool, epoch: u64 },
     /// The page asked for a new window.
-    Popup { url: String },
+    Popup { url: String, background: bool },
     /// The page opened a live popup browser (`window.opener` preserved).
     PopupWindow { popup_id: u64, url: String, window_id: usize, popup_token: Option<String> },
     /// A URL intended for the host OS (such as `mailto:` or `tel:`).
@@ -206,6 +206,7 @@ mod tests {
             ViewEvent::Evaluated { id: 7, ok: true, value: "2".into() },
             ViewEvent::ImeCaret { x: 10, y: 20, width: 8, height: 18 },
             ViewEvent::DevToolsReady { port: 9222 },
+            ViewEvent::Popup { url: "https://example.com".into(), background: true },
             ViewEvent::PopupWindow { popup_id: 2, url: "https://auth.example".into(), window_id: 4, popup_token: Some("abc".into()) },
             ViewEvent::ExternalUrl { url: "mailto:user@example.com".into() },
             ViewEvent::FileDialog { request_id: 4, mode: 1, title: "Pick".into(), default_path: "".into(), accept_filters: vec![".png".into()] },

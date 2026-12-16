@@ -96,8 +96,8 @@ mod native {
             // WebView has no tab strip. Requests for a new window navigate
             // this view, as a single embedded page; console output stays in
             // the engine log rather than accumulating in an unread queue.
-            for url in host.views.take_popups(view) {
-                host.views.send(view, ViewOp::Navigate { url });
+            for popup in host.views.take_popups(view) {
+                host.views.send(view, ViewOp::Navigate { url: popup.url });
             }
             host.views.take_console(view);
             events

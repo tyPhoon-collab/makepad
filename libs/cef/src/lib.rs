@@ -282,6 +282,12 @@ pub struct JsDialogRequest {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PopupRequest {
+    pub url: String,
+    pub background: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AuthRequest {
     pub request_id: u64,
     pub is_proxy: bool,
@@ -686,7 +692,7 @@ impl Browser {
         false
     }
 
-    pub fn take_popup_requests(&mut self) -> Vec<String> {
+    pub fn take_popup_requests(&mut self) -> Vec<PopupRequest> {
         Vec::new()
     }
 

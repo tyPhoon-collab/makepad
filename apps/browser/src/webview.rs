@@ -311,8 +311,8 @@ impl WebView {
                 log!("browser: first page frame at {} ms", crate::uptime_ms());
             }
         }
-        for url in popups {
-            self.tabs.insert(&url, true);
+        for popup in popups {
+            self.tabs.insert(&popup.url, !popup.background);
             changed = true;
         }
         if changed {

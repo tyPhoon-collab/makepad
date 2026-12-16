@@ -68,7 +68,7 @@ pub struct ViewState {
     /// The page failed (or the host went away); it shows nothing more.
     pub error: Option<String>,
     window: Option<usize>,
-    popups: Vec<String>,
+    popups: Vec<PopupRequest>,
     popup_views: Vec<PopupView>,
     external_urls: Vec<String>,
     file_dialogs: Vec<FileDialogEvent>,
@@ -83,6 +83,12 @@ pub struct ViewState {
     evaluations: Vec<(u64, Result<String, String>)>,
     /// Sent once the host is connected.
     queued: Vec<ViewOp>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PopupRequest {
+    pub url: String,
+    pub background: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -422,7 +428,7 @@ impl BrowserViews {
         self.views.iter().find(|view| view.id == id).map(|view| &view.state)
     }
 
-    pub fn take_popups(&mut self, id: ViewId) -> Vec<String> {
+    pub fn take_popups(&mut self, id: ViewId) -> Vec<PopupRequest> {
         self.view_mut(id).map(|view| std::mem::take(&mut view.state.popups)).unwrap_or_default()
     }
 
@@ -777,7 +783,7 @@ impl BrowserViews {
                 state.can_go_back = can_go_back;
                 state.can_go_forward = can_go_forward;
             }
-            ViewEvent::Popup { url } => state.popups.push(url),
+            ViewEvent::Popup { url, background } => state.popups.push(PopupRequest { url, background }),
             ViewEvent::PopupWindow { .. } => return false,
             ViewEvent::ExternalUrl { url } => {
                 state.external_urls.push(url);

@@ -95,7 +95,10 @@ pub type cef_channel_layout_t = c_int;
 pub type cef_transition_type_t = c_int;
 pub type cef_errorcode_t = c_int;
 pub type cef_window_open_disposition_t = c_int;
+pub const CEF_WOD_NEW_FOREGROUND_TAB: cef_window_open_disposition_t = 3;
+pub const CEF_WOD_NEW_BACKGROUND_TAB: cef_window_open_disposition_t = 4;
 pub const CEF_WOD_NEW_POPUP: cef_window_open_disposition_t = 5;
+pub const CEF_WOD_NEW_WINDOW: cef_window_open_disposition_t = 6;
 pub type cef_jsdialog_type_t = c_int;
 pub const JSDIALOGTYPE_ALERT: cef_jsdialog_type_t = 0;
 pub const JSDIALOGTYPE_CONFIRM: cef_jsdialog_type_t = 1;
@@ -1492,7 +1495,16 @@ pub struct cef_request_handler_t {
             is_redirect: c_int,
         ) -> c_int,
     >,
-    pub on_open_urlfrom_tab: cef_unused_callback_t,
+    pub on_open_urlfrom_tab: Option<
+        unsafe extern "system" fn(
+            self_: *mut cef_request_handler_t,
+            browser: *mut cef_browser_t,
+            frame: *mut cef_frame_t,
+            target_url: *const cef_string_t,
+            target_disposition: cef_window_open_disposition_t,
+            user_gesture: c_int,
+        ) -> c_int,
+    >,
     pub get_resource_request_handler: cef_unused_callback_t,
     pub get_auth_credentials: Option<
         unsafe extern "system" fn(
