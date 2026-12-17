@@ -311,6 +311,27 @@ pub enum CursorType {
     Grabbing,
 }
 
+pub const DRAG_OP_NONE: u32 = 0;
+pub const DRAG_OP_COPY: u32 = 1;
+pub const DRAG_OP_LINK: u32 = 2;
+pub const DRAG_OP_MOVE: u32 = 16;
+pub const DRAG_OP_EVERY: u32 = u32::MAX;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DragPayload {
+    pub file_paths: Vec<String>,
+    pub text: Option<String>,
+    pub url: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StartDragRequest {
+    pub payload: DragPayload,
+    pub allowed_ops: u32,
+    pub x: i32,
+    pub y: i32,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PopupRequest {
     pub url: String,

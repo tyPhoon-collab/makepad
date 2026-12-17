@@ -2,8 +2,9 @@ use crate::{
     ffi, AudioCaptureConfig, AudioCaptureStats, AudioEvent, AudioFormat, AudioPacket, AuthRequest,
     BootstrapResult, CapturedFrame, CaptureTimestamp, ConsoleMessage, ContextMenuItem,
     ContextMenuRequest, CursorType, DownloadRequest, DownloadState,
-    DownloadUpdate, Error, Evaluation, FileDialogMode, FileDialogRequest, Frame, JsDialogKind,
-    JsDialogRequest, PopupRequest, Result, SitePermissionRequest, SITE_PERMISSION_CAMERA,
+    DownloadUpdate, DragPayload, Error, Evaluation, FileDialogMode, FileDialogRequest, Frame,
+    JsDialogKind, JsDialogRequest, PopupRequest, Result, SitePermissionRequest, StartDragRequest,
+    SITE_PERMISSION_CAMERA,
     SITE_PERMISSION_DESKTOP_CAPTURE, SITE_PERMISSION_GEOLOCATION, SITE_PERMISSION_MICROPHONE,
     SITE_PERMISSION_OTHER, TEXT_INPUT_MODE_NONE,
 };
@@ -539,6 +540,7 @@ struct CefApi {
         unsafe extern "C" fn(list: ffi::cef_string_list_t, value: *const ffi::cef_string_t),
     cef_string_list_free: unsafe extern "C" fn(list: ffi::cef_string_list_t),
     cef_dictionary_value_create: unsafe extern "C" fn() -> *mut ffi::cef_dictionary_value_t,
+    cef_drag_data_create: unsafe extern "C" fn() -> *mut ffi::cef_drag_data_t,
 }
 
 #[cfg(target_os = "macos")]
@@ -693,6 +695,21 @@ struct SharedBrowserState {
     selection: Mutex<String>,
     ime_caret: Mutex<Option<(i32, i32, i32, i32)>>,
     cursor_type: AtomicI32,
+    start_drag_requests: Mutex<Vec<StartDragRequest>>,
+    drag_cursor_op: AtomicU32,
+    source_drag_data: Mutex<Option<CefDragDataPtr>>,
+}
+
+struct CefDragDataPtr(*mut ffi::cef_drag_data_t);
+
+unsafe impl Send for CefDragDataPtr {}
+
+impl Drop for CefDragDataPtr {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe { release_param(self.0) };
+        }
+    }
 }
 
 static REMOTE_DEBUGGING_PORT: AtomicU16 = AtomicU16::new(0);
@@ -837,6 +854,7 @@ struct ClientHandler {
     context_menu_handler: *mut ContextMenuHandler,
     dialog_handler: *mut DialogHandler,
     download_handler: *mut DownloadHandler,
+    drag_handler: *mut DragHandler,
     jsdialog_handler: *mut JsDialogHandler,
     permission_handler: *mut PermissionHandler,
     audio_handler: *mut AudioHandler,
@@ -910,6 +928,13 @@ struct AudioHandler {
 #[repr(C)]
 struct DisplayHandler {
     cef_display_handler: ffi::cef_display_handler_t,
+    ref_count: AtomicUsize,
+    state: Arc<SharedBrowserState>,
+}
+
+#[repr(C)]
+struct DragHandler {
+    cef_drag_handler: ffi::cef_drag_handler_t,
     ref_count: AtomicUsize,
     state: Arc<SharedBrowserState>,
 }
@@ -1077,6 +1102,14 @@ impl_ref_counted!(
     display_release,
     display_has_one_ref,
     display_has_at_least_one_ref,
+    no_drop_hook
+);
+impl_ref_counted!(
+    DragHandler,
+    drag_add_ref,
+    drag_release,
+    drag_has_one_ref,
+    drag_has_at_least_one_ref,
     no_drop_hook
 );
 impl_ref_counted!(
@@ -1447,6 +1480,7 @@ fn runtime() -> Result<&'static Runtime> {
                     &library,
                     b"cef_dictionary_value_create\0",
                 )?,
+                cef_drag_data_create: load_symbol(&library, b"cef_drag_data_create\0")?,
             }
         };
 
@@ -3219,6 +3253,9 @@ unsafe extern "system" fn client_release(self_: *mut ffi::cef_base_ref_counted_t
                 &mut (*(*client).download_handler).cef_download_handler.base as *mut _,
             );
         }
+        if !(*client).drag_handler.is_null() {
+            release_ref_counted(&mut (*(*client).drag_handler).cef_drag_handler.base as *mut _);
+        }
         if !(*client).jsdialog_handler.is_null() {
             release_ref_counted(
                 &mut (*(*client).jsdialog_handler).cef_jsdialog_handler.base as *mut _,
@@ -3574,6 +3611,11 @@ unsafe extern "system" fn client_get_download_handler(
 ) -> *mut c_void {
     let client = self_ as *mut ClientHandler;
     add_ref_and_return((*client).download_handler) as *mut c_void
+}
+
+unsafe extern "system" fn client_get_drag_handler(self_: *mut ffi::cef_client_t) -> *mut c_void {
+    let client = self_ as *mut ClientHandler;
+    add_ref_and_return((*client).drag_handler) as *mut c_void
 }
 
 /// JavaScript dialogs (`alert`, `confirm`, `prompt`, "leave this page?")
@@ -7089,6 +7131,113 @@ unsafe extern "system" fn render_on_virtual_keyboard_requested(
         .set_editable_focus(input_mode != TEXT_INPUT_MODE_NONE);
 }
 
+unsafe extern "system" fn drag_on_drag_enter(
+    _self: *mut ffi::cef_drag_handler_t,
+    browser: *mut ffi::cef_browser_t,
+    drag_data: *mut ffi::cef_drag_data_t,
+    _mask: ffi::cef_drag_operations_mask_t,
+) -> c_int {
+    release_param(browser);
+    release_param(drag_data);
+    0
+}
+
+unsafe fn take_nonempty_userfree_string(s: ffi::cef_string_userfree_t) -> Option<String> {
+    let out = take_userfree_string(s);
+    (!out.is_empty()).then_some(out)
+}
+
+unsafe extern "system" fn render_start_dragging(
+    self_: *mut ffi::cef_render_handler_t,
+    browser: *mut ffi::cef_browser_t,
+    drag_data: *mut ffi::cef_drag_data_t,
+    allowed_ops: ffi::cef_drag_operations_mask_t,
+    x: c_int,
+    y: c_int,
+) -> c_int {
+    let render = self_ as *mut RenderHandler;
+    let state = &(*render).state;
+    let mut payload = DragPayload::default();
+    if !drag_data.is_null() {
+        if let Ok(rt) = runtime() {
+            if let Some(get_file_paths) = (*drag_data).get_file_paths {
+                let list = (rt.api.cef_string_list_alloc)();
+                if !list.is_null() {
+                    if get_file_paths(drag_data, list) != 0 {
+                        let count = (rt.api.cef_string_list_size)(list);
+                        for i in 0..count {
+                            let mut value = ffi::cef_string_t::default();
+                            if (rt.api.cef_string_list_value)(list, i, &mut value) != 0 {
+                                let path = cef_string_to_string(&value);
+                                (rt.api.cef_string_utf16_clear)(&mut value);
+                                if !path.is_empty() {
+                                    payload.file_paths.push(path);
+                                }
+                            }
+                        }
+                    }
+                    (rt.api.cef_string_list_free)(list);
+                }
+            }
+            if let Some(get_fragment_text) = (*drag_data).get_fragment_text {
+                payload.text = take_nonempty_userfree_string(get_fragment_text(drag_data));
+            }
+            if let Some(get_link_url) = (*drag_data).get_link_url {
+                payload.url = take_nonempty_userfree_string(get_link_url(drag_data));
+            }
+        }
+        if let Some(clone_fn) = (*drag_data).clone {
+            let cloned = clone_fn(drag_data);
+            if !cloned.is_null() {
+                if let Some(reset) = (*cloned).reset_file_contents {
+                    reset(cloned);
+                }
+                *state.source_drag_data.lock().unwrap() = Some(CefDragDataPtr(cloned));
+            }
+        }
+    }
+    state.start_drag_requests.lock().unwrap().push(StartDragRequest {
+        payload,
+        allowed_ops: allowed_ops as u32,
+        x,
+        y,
+    });
+    release_param(browser);
+    release_param(drag_data);
+    1
+}
+
+unsafe extern "system" fn render_update_drag_cursor(
+    self_: *mut ffi::cef_render_handler_t,
+    browser: *mut ffi::cef_browser_t,
+    operation: ffi::cef_drag_operations_mask_t,
+) {
+    release_param(browser);
+    let render = self_ as *mut RenderHandler;
+    let state = &(*render).state;
+    state.drag_cursor_op.store(operation as u32, Ordering::Relaxed);
+}
+
+impl DragHandler {
+    fn allocate(state: Arc<SharedBrowserState>) -> *mut DragHandler {
+        Box::into_raw(Box::new(Self {
+            cef_drag_handler: ffi::cef_drag_handler_t {
+                base: ffi::cef_base_ref_counted_t {
+                    size: std::mem::size_of::<ffi::cef_drag_handler_t>(),
+                    add_ref: Some(drag_add_ref),
+                    release: Some(drag_release),
+                    has_one_ref: Some(drag_has_one_ref),
+                    has_at_least_one_ref: Some(drag_has_at_least_one_ref),
+                },
+                on_drag_enter: Some(drag_on_drag_enter),
+                on_draggable_regions_changed: None,
+            },
+            ref_count: AtomicUsize::new(1),
+            state,
+        }))
+    }
+}
+
 impl RenderHandler {
     fn allocate(state: Arc<SharedBrowserState>) -> *mut RenderHandler {
         Box::into_raw(Box::new(Self {
@@ -7111,8 +7260,8 @@ impl RenderHandler {
                 on_accelerated_paint: Some(render_on_accelerated_paint),
                 get_touch_handle_size: None,
                 on_touch_handle_state_changed: None,
-                start_dragging: None,
-                update_drag_cursor: None,
+                start_dragging: Some(render_start_dragging),
+                update_drag_cursor: Some(render_update_drag_cursor),
                 on_scroll_offset_changed: None,
                 on_ime_composition_range_changed: Some(render_on_ime_composition_range_changed),
                 on_text_selection_changed: Some(render_on_text_selection_changed),
@@ -7158,6 +7307,7 @@ impl ClientHandler {
             ContextMenuHandler::allocate(state.clone()),
             DialogHandler::allocate(state.clone()),
             DownloadHandler::allocate(state.clone()),
+            DragHandler::allocate(state.clone()),
             JsDialogHandler::allocate(state.clone()),
             PermissionHandler::allocate(state.clone()),
             AudioHandler::allocate(state),
@@ -7173,6 +7323,7 @@ impl ClientHandler {
         context_menu_handler: *mut ContextMenuHandler,
         dialog_handler: *mut DialogHandler,
         download_handler: *mut DownloadHandler,
+        drag_handler: *mut DragHandler,
         jsdialog_handler: *mut JsDialogHandler,
         permission_handler: *mut PermissionHandler,
         audio_handler: *mut AudioHandler,
@@ -7192,7 +7343,7 @@ impl ClientHandler {
                 get_dialog_handler: Some(client_get_dialog_handler),
                 get_display_handler: Some(client_get_display_handler),
                 get_download_handler: Some(client_get_download_handler),
-                get_drag_handler: Some(client_null_handler),
+                get_drag_handler: Some(client_get_drag_handler),
                 get_find_handler: Some(client_null_handler),
                 get_focus_handler: Some(client_null_handler),
                 get_frame_handler: Some(client_null_handler),
@@ -7215,6 +7366,7 @@ impl ClientHandler {
             context_menu_handler,
             dialog_handler,
             download_handler,
+            drag_handler,
             jsdialog_handler,
             permission_handler,
             audio_handler,
@@ -7856,6 +8008,14 @@ impl Browser {
 
     pub fn take_clipboard_writes(&mut self) -> Vec<String> {
         std::mem::take(&mut *self.state.clipboard_writes.lock().unwrap())
+    }
+
+    pub fn take_start_drag_requests(&mut self) -> Vec<StartDragRequest> {
+        std::mem::take(&mut *self.state.start_drag_requests.lock().unwrap())
+    }
+
+    pub fn drag_operation(&self) -> u32 {
+        self.state.drag_cursor_op.load(Ordering::Relaxed)
     }
 
     pub fn take_context_menu_requests(&mut self) -> Vec<ContextMenuRequest> {
@@ -8638,6 +8798,120 @@ impl Browser {
     pub fn ime_cancel_composition(&mut self) -> Result<()> {
         self.with_host(move |host| unsafe {
             (*host).ime_cancel_composition.ok_or_else(|| Error::new("cef_browser_host_t::ime_cancel_composition missing"))?(host);
+            Ok(())
+        })
+    }
+
+    pub fn drag_target_enter(
+        &mut self,
+        x: i32,
+        y: i32,
+        modifiers: u32,
+        allowed_ops: u32,
+        payload: Option<DragPayload>,
+        from_page: bool,
+    ) -> Result<()> {
+        let state = self.state.clone();
+        self.with_host(move |host| unsafe {
+            let drag_enter = (*host)
+                .drag_target_drag_enter
+                .ok_or_else(|| Error::new("cef_browser_host_t::drag_target_drag_enter missing"))?;
+            let event = ffi::cef_mouse_event_t { x, y, modifiers };
+            if from_page {
+                if let Some(source) = state.source_drag_data.lock().unwrap().as_ref() {
+                    if !source.0.is_null() {
+                        if let Some(add_ref) = (*source.0).base.add_ref {
+                            add_ref(&mut (*source.0).base);
+                        }
+                        drag_enter(host, source.0, &event, allowed_ops as c_int);
+                        return Ok(());
+                    }
+                }
+            }
+            let api = &runtime()?.api;
+            let drag_data = (api.cef_drag_data_create)();
+            if drag_data.is_null() {
+                return Err(Error::new("cef_drag_data_create returned null"));
+            }
+            if let Some(payload) = payload {
+                if let Some(add_file) = (*drag_data).add_file {
+                    for path in &payload.file_paths {
+                        let path_s = CefString::new(api, path)?;
+                        let name = Path::new(path)
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("");
+                        let name_s = CefString::new(api, name)?;
+                        add_file(drag_data, &path_s.value, &name_s.value);
+                    }
+                }
+                if let Some(text) = &payload.text {
+                    if let Some(set_text) = (*drag_data).set_fragment_text {
+                        let text_s = CefString::new(api, text)?;
+                        set_text(drag_data, &text_s.value);
+                    }
+                }
+                if let Some(url) = &payload.url {
+                    if let Some(set_url) = (*drag_data).set_link_url {
+                        let url_s = CefString::new(api, url)?;
+                        set_url(drag_data, &url_s.value);
+                    }
+                }
+            }
+            drag_enter(host, drag_data, &event, allowed_ops as c_int);
+            Ok(())
+        })
+    }
+
+    pub fn drag_target_over(
+        &mut self,
+        x: i32,
+        y: i32,
+        modifiers: u32,
+        allowed_ops: u32,
+    ) -> Result<()> {
+        self.with_host(move |host| unsafe {
+            let drag_over = (*host)
+                .drag_target_drag_over
+                .ok_or_else(|| Error::new("cef_browser_host_t::drag_target_drag_over missing"))?;
+            let event = ffi::cef_mouse_event_t { x, y, modifiers };
+            drag_over(host, &event, allowed_ops as c_int);
+            Ok(())
+        })
+    }
+
+    pub fn drag_target_leave(&mut self) -> Result<()> {
+        self.with_host(move |host| unsafe {
+            let drag_leave = (*host)
+                .drag_target_drag_leave
+                .ok_or_else(|| Error::new("cef_browser_host_t::drag_target_drag_leave missing"))?;
+            drag_leave(host);
+            Ok(())
+        })
+    }
+
+    pub fn drag_target_drop(&mut self, x: i32, y: i32, modifiers: u32) -> Result<()> {
+        self.with_host(move |host| unsafe {
+            let drag_drop = (*host)
+                .drag_target_drop
+                .ok_or_else(|| Error::new("cef_browser_host_t::drag_target_drop missing"))?;
+            let event = ffi::cef_mouse_event_t { x, y, modifiers };
+            drag_drop(host, &event);
+            Ok(())
+        })
+    }
+
+    pub fn drag_source_ended_at(&mut self, x: i32, y: i32, op: u32) -> Result<()> {
+        let state = self.state.clone();
+        self.with_host(move |host| unsafe {
+            if let Some(ended_at) = (*host).drag_source_ended_at {
+                ended_at(host, x, y, op as c_int);
+            }
+            if let Some(system_ended) = (*host).drag_source_system_drag_ended {
+                system_ended(host);
+            }
+            *state.source_drag_data.lock().unwrap() = None;
+            state.drag_cursor_op.store(crate::DRAG_OP_NONE, Ordering::Relaxed);
             Ok(())
         })
     }

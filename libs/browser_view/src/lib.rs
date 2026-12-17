@@ -66,6 +66,8 @@ pub struct ViewState {
     pub ime_caret: Option<(i32, i32, i32, i32)>,
     /// Mouse cursor shape requested by the page.
     pub cursor: MouseCursor,
+    /// Current drag operation mask negotiated by the page (`0` = none).
+    pub drag_operation: u32,
     pub devtools_target: Option<Result<String, String>>,
     /// The page failed (or the host went away); it shows nothing more.
     pub error: Option<String>,
@@ -80,6 +82,7 @@ pub struct ViewState {
     auth_requests: Vec<AuthRequestEvent>,
     permission_requests: Vec<SitePermissionEvent>,
     context_menus: Vec<ContextMenuEvent>,
+    start_drags: Vec<StartDragEvent>,
     closed: bool,
     console: Vec<ConsoleLine>,
     evaluations: Vec<(u64, Result<String, String>)>,
@@ -106,6 +109,16 @@ pub struct ContextMenuEvent {
     pub x: i32,
     pub y: i32,
     pub items: Vec<protocol::ContextMenuItem>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StartDragEvent {
+    pub files: Vec<String>,
+    pub text: Option<String>,
+    pub url: Option<String>,
+    pub allowed_ops: u32,
+    pub x: i32,
+    pub y: i32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -468,6 +481,10 @@ impl BrowserViews {
 
     pub fn take_context_menus(&mut self, id: ViewId) -> Vec<ContextMenuEvent> {
         self.view_mut(id).map(|view| std::mem::take(&mut view.state.context_menus)).unwrap_or_default()
+    }
+
+    pub fn take_start_drags(&mut self, id: ViewId) -> Vec<StartDragEvent> {
+        self.view_mut(id).map(|view| std::mem::take(&mut view.state.start_drags)).unwrap_or_default()
     }
 
     pub fn take_closed(&mut self, id: ViewId) -> bool {
@@ -834,6 +851,14 @@ impl BrowserViews {
             }
             ViewEvent::CursorChanged { cursor } => {
                 state.cursor = cursor;
+            }
+            ViewEvent::StartDragging { files, text, url, allowed_ops, x, y } => {
+                state.start_drags.push(StartDragEvent { files, text, url, allowed_ops, x, y });
+                return false;
+            }
+            ViewEvent::DragOperation { op } => {
+                state.drag_operation = op;
+                return false;
             }
             ViewEvent::DevToolsReady { port } => {
                 *devtools_port = Some(port);

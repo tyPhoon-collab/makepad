@@ -59,8 +59,15 @@ pub struct cef_request_context_t {
         self_: *mut cef_request_context_t, variant: c_int, user_color: cef_color_t,
     )>,
 }
-pub type cef_drag_data_t = c_void;
 pub type cef_drag_operations_mask_t = c_int;
+pub const DRAG_OPERATION_NONE: cef_drag_operations_mask_t = 0;
+pub const DRAG_OPERATION_COPY: cef_drag_operations_mask_t = 1;
+pub const DRAG_OPERATION_LINK: cef_drag_operations_mask_t = 2;
+pub const DRAG_OPERATION_GENERIC: cef_drag_operations_mask_t = 4;
+pub const DRAG_OPERATION_PRIVATE: cef_drag_operations_mask_t = 8;
+pub const DRAG_OPERATION_MOVE: cef_drag_operations_mask_t = 16;
+pub const DRAG_OPERATION_DELETE: cef_drag_operations_mask_t = 32;
+pub const DRAG_OPERATION_EVERY: cef_drag_operations_mask_t = u32::MAX as c_int;
 pub type cef_event_flags_t = u32;
 pub type cef_horizontal_alignment_t = c_int;
 pub type cef_key_event_type_t = c_int;
@@ -1012,6 +1019,52 @@ pub struct cef_display_handler_t {
 }
 
 #[repr(C)]
+pub struct cef_drag_data_t {
+    pub base: cef_base_ref_counted_t,
+    pub clone: Option<unsafe extern "system" fn(self_: *mut cef_drag_data_t) -> *mut cef_drag_data_t>,
+    pub is_read_only: Option<unsafe extern "system" fn(self_: *mut cef_drag_data_t) -> c_int>,
+    pub is_link: Option<unsafe extern "system" fn(self_: *mut cef_drag_data_t) -> c_int>,
+    pub is_fragment: Option<unsafe extern "system" fn(self_: *mut cef_drag_data_t) -> c_int>,
+    pub is_file: Option<unsafe extern "system" fn(self_: *mut cef_drag_data_t) -> c_int>,
+    pub get_link_url: Option<unsafe extern "system" fn(self_: *mut cef_drag_data_t) -> cef_string_userfree_t>,
+    pub get_link_title: Option<unsafe extern "system" fn(self_: *mut cef_drag_data_t) -> cef_string_userfree_t>,
+    pub get_link_metadata: Option<unsafe extern "system" fn(self_: *mut cef_drag_data_t) -> cef_string_userfree_t>,
+    pub get_fragment_text: Option<unsafe extern "system" fn(self_: *mut cef_drag_data_t) -> cef_string_userfree_t>,
+    pub get_fragment_html: Option<unsafe extern "system" fn(self_: *mut cef_drag_data_t) -> cef_string_userfree_t>,
+    pub get_fragment_base_url: Option<unsafe extern "system" fn(self_: *mut cef_drag_data_t) -> cef_string_userfree_t>,
+    pub get_file_name: Option<unsafe extern "system" fn(self_: *mut cef_drag_data_t) -> cef_string_userfree_t>,
+    pub get_file_contents: cef_unused_callback_t,
+    pub get_file_names: Option<unsafe extern "system" fn(self_: *mut cef_drag_data_t, names: cef_string_list_t) -> c_int>,
+    pub get_file_paths: Option<unsafe extern "system" fn(self_: *mut cef_drag_data_t, paths: cef_string_list_t) -> c_int>,
+    pub set_link_url: Option<unsafe extern "system" fn(self_: *mut cef_drag_data_t, url: *const cef_string_t)>,
+    pub set_link_title: Option<unsafe extern "system" fn(self_: *mut cef_drag_data_t, title: *const cef_string_t)>,
+    pub set_link_metadata: Option<unsafe extern "system" fn(self_: *mut cef_drag_data_t, data: *const cef_string_t)>,
+    pub set_fragment_text: Option<unsafe extern "system" fn(self_: *mut cef_drag_data_t, text: *const cef_string_t)>,
+    pub set_fragment_html: Option<unsafe extern "system" fn(self_: *mut cef_drag_data_t, html: *const cef_string_t)>,
+    pub set_fragment_base_url: Option<unsafe extern "system" fn(self_: *mut cef_drag_data_t, base_url: *const cef_string_t)>,
+    pub reset_file_contents: Option<unsafe extern "system" fn(self_: *mut cef_drag_data_t)>,
+    pub add_file: Option<unsafe extern "system" fn(self_: *mut cef_drag_data_t, path: *const cef_string_t, display_name: *const cef_string_t)>,
+    pub clear_filenames: Option<unsafe extern "system" fn(self_: *mut cef_drag_data_t)>,
+    pub get_image: cef_unused_callback_t,
+    pub get_image_hotspot: cef_unused_callback_t,
+    pub has_image: cef_unused_callback_t,
+}
+
+#[repr(C)]
+pub struct cef_drag_handler_t {
+    pub base: cef_base_ref_counted_t,
+    pub on_drag_enter: Option<
+        unsafe extern "system" fn(
+            self_: *mut cef_drag_handler_t,
+            browser: *mut cef_browser_t,
+            drag_data: *mut cef_drag_data_t,
+            mask: cef_drag_operations_mask_t,
+        ) -> c_int,
+    >,
+    pub on_draggable_regions_changed: cef_unused_callback_t,
+}
+
+#[repr(C)]
 pub struct cef_load_handler_t {
     pub base: cef_base_ref_counted_t,
     pub on_loading_state_change: Option<
@@ -1428,6 +1481,35 @@ pub struct cef_browser_host_t {
     pub ime_finish_composing_text:
         Option<unsafe extern "system" fn(self_: *mut cef_browser_host_t, keep_selection: c_int)>,
     pub ime_cancel_composition: Option<unsafe extern "system" fn(self_: *mut cef_browser_host_t)>,
+    pub drag_target_drag_enter: Option<
+        unsafe extern "system" fn(
+            self_: *mut cef_browser_host_t,
+            drag_data: *mut cef_drag_data_t,
+            event: *const cef_mouse_event_t,
+            allowed_ops: cef_drag_operations_mask_t,
+        ),
+    >,
+    pub drag_target_drag_over: Option<
+        unsafe extern "system" fn(
+            self_: *mut cef_browser_host_t,
+            event: *const cef_mouse_event_t,
+            allowed_ops: cef_drag_operations_mask_t,
+        ),
+    >,
+    pub drag_target_drag_leave: Option<unsafe extern "system" fn(self_: *mut cef_browser_host_t)>,
+    pub drag_target_drop: Option<
+        unsafe extern "system" fn(self_: *mut cef_browser_host_t, event: *const cef_mouse_event_t),
+    >,
+    pub drag_source_ended_at: Option<
+        unsafe extern "system" fn(
+            self_: *mut cef_browser_host_t,
+            x: c_int,
+            y: c_int,
+            op: cef_drag_operations_mask_t,
+        ),
+    >,
+    pub drag_source_system_drag_ended:
+        Option<unsafe extern "system" fn(self_: *mut cef_browser_host_t)>,
 }
 
 #[repr(C)]

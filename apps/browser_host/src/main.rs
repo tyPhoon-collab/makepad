@@ -23,7 +23,7 @@ use makepad_browser_view::cef_input;
 use makepad_browser_view::protocol::{self, ViewEvent, ViewOp};
 use makepad_cef::{
     AudioCaptureConfig, AudioEvent, BootstrapResult, Browser, CaptureTimestamp, CursorType,
-    DevToolsTargetRequest, DownloadState, FileDialogMode, FrameSink, SinkTarget,
+    DevToolsTargetRequest, DownloadState, DragPayload, FileDialogMode, FrameSink, SinkTarget,
 };
 use makepad_widgets::makepad_platform::makepad_micro_serde::{DeJson, JsonValue, SerJson};
 use makepad_widgets::*;
@@ -94,6 +94,7 @@ struct Page {
     audio_backlog: VecDeque<AudioRecord>,
     last_ime_caret: Option<(i32, i32, i32, i32)>,
     last_cursor: MouseCursor,
+    last_drag_op: u32,
     devtools_port_sent: bool,
     devtools_target_request: Option<DevToolsTargetRequest>,
 }
@@ -167,6 +168,7 @@ impl Page {
             audio_backlog: VecDeque::new(),
             last_ime_caret: None,
             last_cursor: MouseCursor::Default,
+            last_drag_op: 0,
             devtools_port_sent: false,
             devtools_target_request: None,
         }
@@ -260,6 +262,16 @@ impl Page {
                 self.composing = false;
                 browser.ime_cancel_composition()
             }
+            ViewOp::DragEnter { x, y, modifiers, allowed_ops, files, text, url, from_page } => {
+                let payload = (!from_page).then_some(DragPayload { file_paths: files, text, url });
+                browser.drag_target_enter(x, y, modifiers, allowed_ops, payload, from_page)
+            }
+            ViewOp::DragOver { x, y, modifiers, allowed_ops } => {
+                browser.drag_target_over(x, y, modifiers, allowed_ops)
+            }
+            ViewOp::DragLeave => browser.drag_target_leave(),
+            ViewOp::DragDrop { x, y, modifiers } => browser.drag_target_drop(x, y, modifiers),
+            ViewOp::DragSourceEnded { x, y, op } => browser.drag_source_ended_at(x, y, op),
             ViewOp::CaptureLost => browser.send_capture_lost_event(),
             ViewOp::SetPopupDocumentScript { script } => {
                 browser.set_popup_document_script(script);
@@ -502,6 +514,7 @@ impl App {
             page.hidden = Some(false);
             page.last_ime_caret = None;
             page.last_cursor = MouseCursor::Default;
+            page.last_drag_op = 0;
             page.devtools_port_sent = false;
             page.document_script = document_script;
             page.navigate(&url);
@@ -546,6 +559,7 @@ impl App {
             page.composing = false;
             page.last_ime_caret = None;
             page.last_cursor = MouseCursor::Default;
+            page.last_drag_op = 0;
             page.devtools_port_sent = false;
             if self.focus == Some(view) {
                 self.focus = None;
@@ -757,9 +771,11 @@ impl App {
                     cef.take_evaluations(),
                     cef.ime_caret_rect(),
                     cef.cursor_type(),
+                    cef.take_start_drag_requests(),
+                    cef.drag_operation(),
                 )
             });
-            let Some((started, shown, popups, external_urls, popup_browsers, file_dialogs, download_requests, download_updates, js_dialogs, auth_requests, permission_requests, context_menus, clipboard_writes, closed, console, evaluations, ime_caret, cursor_type)) = polled else {
+            let Some((started, shown, popups, external_urls, popup_browsers, file_dialogs, download_requests, download_updates, js_dialogs, auth_requests, permission_requests, context_menus, clipboard_writes, closed, console, evaluations, ime_caret, cursor_type, start_drags, drag_op)) = polled else {
                 // No page yet (it waits for its size): keep what waits.
                 page.evals = evals;
                 continue;
@@ -774,6 +790,20 @@ impl App {
             if page.last_cursor != cursor {
                 page.last_cursor = cursor;
                 Self::send(view, ViewEvent::CursorChanged { cursor });
+            }
+            for drag in start_drags {
+                Self::send(view, ViewEvent::StartDragging {
+                    files: drag.payload.file_paths,
+                    text: drag.payload.text,
+                    url: drag.payload.url,
+                    allowed_ops: drag.allowed_ops,
+                    x: drag.x,
+                    y: drag.y,
+                });
+            }
+            if page.last_drag_op != drag_op {
+                page.last_drag_op = drag_op;
+                Self::send(view, ViewEvent::DragOperation { op: drag_op });
             }
             if !page.devtools_port_sent {
                 if let Some(port) = makepad_cef::remote_debugging_port() {
@@ -950,6 +980,7 @@ impl App {
                 page.composing = false;
                 page.last_ime_caret = None;
                 page.last_cursor = MouseCursor::Default;
+                page.last_drag_op = 0;
                 page.devtools_port_sent = false;
                 if self.focus == Some(view) {
                     self.focus = None;
@@ -995,6 +1026,7 @@ impl App {
             page.hidden = Some(false);
             page.last_ime_caret = None;
             page.last_cursor = MouseCursor::Default;
+            page.last_drag_op = 0;
             page.devtools_port_sent = false;
             let window_id = page.window.window_id().id();
             Self::send(parent_view, ViewEvent::PopupWindow { popup_id, url, window_id, popup_token });
