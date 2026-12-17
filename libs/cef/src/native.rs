@@ -88,9 +88,25 @@ const MTL_TEXTURE_TYPE_2D: u64 = 2;
 #[cfg(target_os = "macos")]
 const MTL_STORAGE_MODE_SHARED: u64 = 0;
 #[cfg(target_os = "macos")]
+const MTL_STORAGE_MODE_PRIVATE: u64 = 2;
+#[cfg(target_os = "macos")]
 const MTL_TEXTURE_USAGE_SHADER_READ: u64 = 1;
 #[cfg(target_os = "macos")]
 const MTL_TEXTURE_USAGE_RENDER_TARGET: u64 = 4;
+#[cfg(target_os = "macos")]
+const MTL_LOAD_ACTION_LOAD: u64 = 1;
+#[cfg(target_os = "macos")]
+const MTL_STORE_ACTION_STORE: u64 = 1;
+#[cfg(target_os = "macos")]
+const MTL_BLEND_OPERATION_ADD: u64 = 0;
+#[cfg(target_os = "macos")]
+const MTL_BLEND_FACTOR_ONE: u64 = 1;
+#[cfg(target_os = "macos")]
+const MTL_BLEND_FACTOR_ONE_MINUS_SOURCE_ALPHA: u64 = 5;
+#[cfg(target_os = "macos")]
+const MTL_PRIMITIVE_TYPE_TRIANGLE_STRIP: u64 = 4;
+#[cfg(target_os = "macos")]
+const NS_UTF8_STRING_ENCODING: u64 = 4;
 
 #[cfg(target_os = "macos")]
 #[repr(C)]
@@ -108,6 +124,18 @@ struct MTLSize {
     width: u64,
     height: u64,
     depth: u64,
+}
+
+#[cfg(target_os = "macos")]
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct MTLViewport {
+    origin_x: f64,
+    origin_y: f64,
+    width: f64,
+    height: f64,
+    znear: f64,
+    zfar: f64,
 }
 
 /// How a browser delivers its frames. `Accelerated` = CEF paints on the GPU
@@ -129,6 +157,7 @@ pub enum RenderMode {
 struct MetalBlit {
     device: usize,
     queue: usize,
+    popup_pipeline: usize,
 }
 
 #[cfg(target_os = "macos")]
@@ -145,6 +174,117 @@ impl MetalBlit {
     fn queue(&self) -> ObjcId {
         self.queue as ObjcId
     }
+
+    fn popup_pipeline(&self) -> ObjcId {
+        self.popup_pipeline as ObjcId
+    }
+}
+
+#[cfg(target_os = "macos")]
+unsafe fn ns_string_from_str(s: &str) -> ObjcId {
+    let alloc: ObjcId = msg_send![class!(NSString), alloc];
+    msg_send![
+        alloc,
+        initWithBytes: s.as_ptr() as *const c_void
+        length: s.len()
+        encoding: NS_UTF8_STRING_ENCODING
+    ]
+}
+
+#[cfg(target_os = "macos")]
+unsafe fn create_popup_blend_pipeline(device: ObjcId) -> ObjcId {
+    const SOURCE: &str = r#"
+#include <metal_stdlib>
+using namespace metal;
+struct PopupUniforms {
+    float4 uv_rect;
+};
+struct VsOut {
+    float4 pos [[position]];
+    float2 uv;
+};
+vertex VsOut popup_vs(uint vid [[vertex_id]], constant PopupUniforms& u [[buffer(0)]]) {
+    float2 positions[4] = {
+        float2(-1.0,  1.0),
+        float2( 1.0,  1.0),
+        float2(-1.0, -1.0),
+        float2( 1.0, -1.0),
+    };
+    float2 uvs[4] = {
+        float2(u.uv_rect.x, u.uv_rect.y),
+        float2(u.uv_rect.z, u.uv_rect.y),
+        float2(u.uv_rect.x, u.uv_rect.w),
+        float2(u.uv_rect.z, u.uv_rect.w),
+    };
+    VsOut o;
+    o.pos = float4(positions[vid], 0.0, 1.0);
+    o.uv = uvs[vid];
+    return o;
+}
+fragment float4 popup_fs(VsOut in [[stage_in]], texture2d<float> tex [[texture(0)]]) {
+    constexpr sampler s(mag_filter::nearest, min_filter::nearest, address::clamp_to_edge);
+    return tex.sample(s, in.uv);
+}
+"#;
+    let src_str = ns_string_from_str(SOURCE);
+    let mut error: ObjcId = ptr::null_mut();
+    let library: ObjcId = msg_send![
+        device,
+        newLibraryWithSource: src_str
+        options: ptr::null_mut::<Object>()
+        error: &mut error
+    ];
+    let () = msg_send![src_str, release];
+    if library.is_null() {
+        say!("[makepad-cef] failed to compile Metal popup blend library");
+        return ptr::null_mut();
+    }
+
+    let vs_name = ns_string_from_str("popup_vs");
+    let fs_name = ns_string_from_str("popup_fs");
+    let vs: ObjcId = msg_send![library, newFunctionWithName: vs_name];
+    let fs: ObjcId = msg_send![library, newFunctionWithName: fs_name];
+    let () = msg_send![vs_name, release];
+    let () = msg_send![fs_name, release];
+    let () = msg_send![library, release];
+    if vs.is_null() || fs.is_null() {
+        if !vs.is_null() {
+            let () = msg_send![vs, release];
+        }
+        if !fs.is_null() {
+            let () = msg_send![fs, release];
+        }
+        say!("[makepad-cef] failed to load Metal popup blend functions");
+        return ptr::null_mut();
+    }
+
+    let desc: ObjcId = msg_send![class!(MTLRenderPipelineDescriptor), new];
+    let () = msg_send![desc, setVertexFunction: vs];
+    let () = msg_send![desc, setFragmentFunction: fs];
+    let attachments: ObjcId = msg_send![desc, colorAttachments];
+    let color0: ObjcId = msg_send![attachments, objectAtIndexedSubscript: 0u64];
+    let () = msg_send![color0, setPixelFormat: MTL_PIXEL_FORMAT_BGRA8_UNORM];
+    let () = msg_send![color0, setBlendingEnabled: YES];
+    let () = msg_send![color0, setRgbBlendOperation: MTL_BLEND_OPERATION_ADD];
+    let () = msg_send![color0, setAlphaBlendOperation: MTL_BLEND_OPERATION_ADD];
+    let () = msg_send![color0, setSourceRGBBlendFactor: MTL_BLEND_FACTOR_ONE];
+    let () = msg_send![color0, setSourceAlphaBlendFactor: MTL_BLEND_FACTOR_ONE];
+    let () = msg_send![color0, setDestinationRGBBlendFactor: MTL_BLEND_FACTOR_ONE_MINUS_SOURCE_ALPHA];
+    let () = msg_send![color0, setDestinationAlphaBlendFactor: MTL_BLEND_FACTOR_ONE_MINUS_SOURCE_ALPHA];
+
+    let mut pipe_error: ObjcId = ptr::null_mut();
+    let pipeline: ObjcId = msg_send![
+        device,
+        newRenderPipelineStateWithDescriptor: desc
+        error: &mut pipe_error
+    ];
+    let () = msg_send![desc, release];
+    let () = msg_send![vs, release];
+    let () = msg_send![fs, release];
+    if pipeline.is_null() {
+        say!("[makepad-cef] failed to create Metal popup blend pipeline");
+    }
+    pipeline
 }
 
 #[cfg(target_os = "macos")]
@@ -160,12 +300,76 @@ fn metal_blit() -> Option<&'static MetalBlit> {
             if queue.is_null() {
                 return None;
             }
+            let popup_pipeline = create_popup_blend_pipeline(device);
             Some(MetalBlit {
                 device: device as usize,
                 queue: queue as usize,
+                popup_pipeline: popup_pipeline as usize,
             })
         })
         .as_ref()
+}
+
+/// Private GPU texture caching either the view or an active OSR popup while
+/// a popup widget is visible.
+#[cfg(target_os = "macos")]
+struct MetalTextureCache {
+    texture: usize,
+    width: usize,
+    height: usize,
+}
+
+#[cfg(target_os = "macos")]
+unsafe impl Send for MetalTextureCache {}
+#[cfg(target_os = "macos")]
+unsafe impl Sync for MetalTextureCache {}
+
+#[cfg(target_os = "macos")]
+impl MetalTextureCache {
+    fn texture(&self) -> ObjcId {
+        self.texture as ObjcId
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for MetalTextureCache {
+    fn drop(&mut self) {
+        unsafe {
+            if self.texture != 0 {
+                let () = msg_send![self.texture as ObjcId, release];
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+unsafe fn create_metal_cache_texture(
+    device: ObjcId,
+    width: usize,
+    height: usize,
+) -> Option<MetalTextureCache> {
+    let descriptor: ObjcId = msg_send![class!(MTLTextureDescriptor), new];
+    if descriptor.is_null() {
+        return None;
+    }
+    let () = msg_send![descriptor, setTextureType: MTL_TEXTURE_TYPE_2D];
+    let () = msg_send![descriptor, setPixelFormat: MTL_PIXEL_FORMAT_BGRA8_UNORM];
+    let () = msg_send![descriptor, setWidth: width as u64];
+    let () = msg_send![descriptor, setHeight: height as u64];
+    let () = msg_send![descriptor, setDepth: 1u64];
+    let () = msg_send![descriptor, setMipmapLevelCount: 1u64];
+    let () = msg_send![descriptor, setStorageMode: MTL_STORAGE_MODE_PRIVATE];
+    let () = msg_send![descriptor, setUsage: MTL_TEXTURE_USAGE_SHADER_READ];
+    let texture: ObjcId = msg_send![device, newTextureWithDescriptor: descriptor];
+    let () = msg_send![descriptor, release];
+    if texture.is_null() {
+        return None;
+    }
+    Some(MetalTextureCache {
+        texture: texture as usize,
+        width,
+        height,
+    })
 }
 
 /// Wrap an IOSurface in a Metal texture on our blit device. Returns a +1
@@ -431,6 +635,8 @@ struct SharedBrowserState {
     accel: Mutex<AccelStats>,
     accel_frames: AtomicU64,
     software_frames: AtomicU64,
+    /// Active OSR popup widget state (`<select>`, date/color pickers, etc.).
+    popup: Mutex<PopupState>,
     /// Navigation state mirrored from the display/load handlers. `nav_gen`
     /// bumps on every change so the embedder can poll cheaply.
     nav: Mutex<NavState>,
@@ -4082,19 +4288,307 @@ unsafe extern "system" fn render_get_screen_info(
     1
 }
 
-unsafe extern "system" fn render_on_popup_show(
-    _self: *mut ffi::cef_render_handler_t,
-    browser: *mut ffi::cef_browser_t,
-    _show: c_int,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct PopupRect {
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PopupBlit {
+    src_x: usize,
+    src_y: usize,
+    dst_x: usize,
+    dst_y: usize,
+    width: usize,
+    height: usize,
+}
+
+#[derive(Clone)]
+struct SoftwareSurface {
+    width: usize,
+    height: usize,
+    bytes: Vec<u8>,
+}
+
+#[derive(Default)]
+struct PopupState {
+    visible: bool,
+    rect: PopupRect,
+    software_view: Option<SoftwareSurface>,
+    software_popup: Option<SoftwareSurface>,
+    #[cfg(target_os = "macos")]
+    metal_view: Option<Arc<MetalTextureCache>>,
+    #[cfg(target_os = "macos")]
+    metal_popup: Option<Arc<MetalTextureCache>>,
+}
+
+/// Computes the clipped source/destination pixel rectangle for compositing a
+/// CEF `PET_POPUP` surface onto the main view surface.
+fn compute_popup_blit(
+    popup_rect: PopupRect,
+    scale_factor: f32,
+    popup_px: (usize, usize),
+    view_px: (usize, usize),
+) -> Option<PopupBlit> {
+    if popup_rect.width <= 0 || popup_rect.height <= 0 {
+        return None;
+    }
+    let (pw, ph) = popup_px;
+    let (vw, vh) = view_px;
+    if pw == 0 || ph == 0 || vw == 0 || vh == 0 {
+        return None;
+    }
+    let scale = if scale_factor.is_finite() && scale_factor > 0.0 {
+        f64::from(scale_factor)
+    } else {
+        1.0
+    };
+    let raw_dst_x = (f64::from(popup_rect.x) * scale).round() as i64;
+    let raw_dst_y = (f64::from(popup_rect.y) * scale).round() as i64;
+    let (src_x, dst_x) = if raw_dst_x < 0 {
+        ((-raw_dst_x) as usize, 0)
+    } else {
+        (0, raw_dst_x as usize)
+    };
+    let (src_y, dst_y) = if raw_dst_y < 0 {
+        ((-raw_dst_y) as usize, 0)
+    } else {
+        (0, raw_dst_y as usize)
+    };
+    if src_x >= pw || src_y >= ph || dst_x >= vw || dst_y >= vh {
+        return None;
+    }
+    let width = (pw - src_x).min(vw - dst_x);
+    let height = (ph - src_y).min(vh - dst_y);
+    if width == 0 || height == 0 {
+        return None;
+    }
+    Some(PopupBlit {
+        src_x,
+        src_y,
+        dst_x,
+        dst_y,
+        width,
+        height,
+    })
+}
+
+/// Composites premultiplied BGRA8 `src` over `dst` using Porter-Duff source-over.
+fn composite_bgra_premultiplied(
+    dst: &mut [u8],
+    dst_width: usize,
+    src: &[u8],
+    src_width: usize,
+    blit: PopupBlit,
 ) {
+    for row in 0..blit.height {
+        let src_row = (blit.src_y + row) * src_width + blit.src_x;
+        let dst_row = (blit.dst_y + row) * dst_width + blit.dst_x;
+        for col in 0..blit.width {
+            let si = (src_row + col) * 4;
+            let di = (dst_row + col) * 4;
+            let sa = src[si + 3];
+            if sa == 0 {
+                continue;
+            }
+            if sa == 255 {
+                dst[di..di + 4].copy_from_slice(&src[si..si + 4]);
+                continue;
+            }
+            let inv = 255u32 - u32::from(sa);
+            for ch in 0..4 {
+                let s = u32::from(src[si + ch]);
+                let d = u32::from(dst[di + ch]);
+                dst[di + ch] = (s + (d * inv + 127) / 255).min(255) as u8;
+            }
+        }
+    }
+}
+
+unsafe fn invalidate_browser_view(browser: *mut ffi::cef_browser_t) {
+    if browser.is_null() {
+        return;
+    }
+    let Some(get_host) = (*browser).get_host else {
+        return;
+    };
+    let host = get_host(browser);
+    if host.is_null() {
+        return;
+    }
+    if let Some(invalidate) = (*host).invalidate {
+        invalidate(host, ffi::PET_VIEW);
+    }
+    release_ref_counted(&mut (*host).base as *mut _);
+}
+
+fn publish_software_frame(state: &SharedBrowserState, bytes: &[u8], width: usize, height: usize) {
+    let timestamp = state.capture_timestamp(state.navigation_epoch.load(Ordering::Acquire));
+    #[cfg(any(target_os = "linux", windows))]
+    if let Some(sink) = state.frame_sink.lock().unwrap().clone() {
+        sink_upload(state, &*sink, bytes, width, height, timestamp);
+        return;
+    }
+    let pixels: Vec<u32> = bytes
+        .chunks_exact(4)
+        .map(|chunk| u32::from_ne_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+        .collect();
+    let n = state.software_frames.fetch_add(1, Ordering::AcqRel) + 1;
+    let milestone = matches!(n, 1 | 2 | 10 | 100 | 1000 | 10000 | 100000);
+    let trace = cef_debug();
+    if milestone || trace {
+        let message = format!(
+            "software paint #{n}: CPU buffer {width}x{height} (on_paint, {} bytes copied)",
+            width * height * 4
+        );
+        if trace {
+            makepad_error_log::trace!("cef", "{}", message);
+        } else {
+            say!("[makepad-cef] {message}");
+        }
+    }
+    state.set_frame(CapturedFrame {
+        frame: Frame {
+            width,
+            height,
+            pixels,
+        },
+        sequence: n,
+        timestamp,
+    });
+}
+
+fn composite_software_popup(
+    view: &SoftwareSurface,
+    popup: &SoftwareSurface,
+    rect: PopupRect,
+    scale_factor: f32,
+) -> Vec<u8> {
+    let mut composited = view.bytes.clone();
+    if let Some(blit) = compute_popup_blit(
+        rect,
+        scale_factor,
+        (popup.width, popup.height),
+        (view.width, view.height),
+    ) {
+        composite_bgra_premultiplied(
+            &mut composited,
+            view.width,
+            &popup.bytes,
+            popup.width,
+            blit,
+        );
+    }
+    composited
+}
+
+unsafe extern "system" fn render_on_popup_show(
+    self_: *mut ffi::cef_render_handler_t,
+    browser: *mut ffi::cef_browser_t,
+    show: c_int,
+) {
+    if cef_debug() {
+        say!("[makepad-cef] on_popup_show show={show}");
+    }
+    let render = self_ as *mut RenderHandler;
+    let state: &SharedBrowserState = &(*render).state;
+    if show != 0 {
+        {
+            let mut popup = state.popup.lock().unwrap();
+            popup.visible = true;
+            popup.software_popup = None;
+            #[cfg(target_os = "macos")]
+            {
+                popup.metal_popup = None;
+            }
+        }
+        invalidate_browser_view(browser);
+    } else {
+        let (prev_sw, prev_metal) = {
+            let mut popup = state.popup.lock().unwrap();
+            popup.visible = false;
+            popup.rect = PopupRect::default();
+            popup.software_popup = None;
+            let sw = popup.software_view.take();
+            #[cfg(target_os = "macos")]
+            let metal = {
+                popup.metal_popup = None;
+                popup.metal_view.take()
+            };
+            #[cfg(not(target_os = "macos"))]
+            let metal: Option<()> = None;
+            (sw, metal)
+        };
+        if let Some(view) = prev_sw {
+            publish_software_frame(state, &view.bytes, view.width, view.height);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(view) = prev_metal {
+            publish_metal_cached_view(state, &view, None);
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = prev_metal;
+        invalidate_browser_view(browser);
+    }
     release_param(browser);
 }
 
 unsafe extern "system" fn render_on_popup_size(
-    _self: *mut ffi::cef_render_handler_t,
+    self_: *mut ffi::cef_render_handler_t,
     browser: *mut ffi::cef_browser_t,
-    _rect: *const ffi::cef_rect_t,
+    rect: *const ffi::cef_rect_t,
 ) {
+    if !rect.is_null() {
+        let render = self_ as *mut RenderHandler;
+        let state: &SharedBrowserState = &(*render).state;
+        let new_rect = PopupRect {
+            x: (*rect).x,
+            y: (*rect).y,
+            width: (*rect).width,
+            height: (*rect).height,
+        };
+        if cef_debug() {
+            say!("[makepad-cef] on_popup_size rect={new_rect:?}");
+        }
+        let (sw_recomposite, metal_recomposite) = {
+            let mut popup = state.popup.lock().unwrap();
+            let changed = popup.rect != new_rect;
+            popup.rect = new_rect;
+            if changed && popup.visible {
+                let sw = popup
+                    .software_view
+                    .as_ref()
+                    .zip(popup.software_popup.as_ref())
+                    .map(|(v, p)| {
+                        let scale = state.view().scale_factor;
+                        (v.width, v.height, composite_software_popup(v, p, new_rect, scale))
+                    });
+                #[cfg(target_os = "macos")]
+                let metal = popup
+                    .metal_view
+                    .as_ref()
+                    .zip(popup.metal_popup.as_ref())
+                    .map(|(v, p)| (v.clone(), p.clone()));
+                #[cfg(not(target_os = "macos"))]
+                let metal: Option<()> = None;
+                (sw, metal)
+            } else {
+                (None, None)
+            }
+        };
+        if let Some((w, h, bytes)) = sw_recomposite {
+            publish_software_frame(state, &bytes, w, h);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some((view, popup_tex)) = metal_recomposite {
+            publish_metal_cached_view(state, &view, Some((&popup_tex, new_rect)));
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = metal_recomposite;
+    }
     release_param(browser);
 }
 
@@ -4109,43 +4603,77 @@ unsafe extern "system" fn render_on_paint(
     height: c_int,
 ) {
     release_param(browser);
-    if type_ != ffi::PET_VIEW || buffer.is_null() || width <= 0 || height <= 0 {
+    if (type_ != ffi::PET_VIEW && type_ != ffi::PET_POPUP)
+        || buffer.is_null()
+        || width <= 0
+        || height <= 0
+    {
         return;
     }
     let render = self_ as *mut RenderHandler;
     let state: &SharedBrowserState = &(*render).state;
-    let timestamp = state.capture_timestamp(state.navigation_epoch.load(Ordering::Acquire));
-    #[cfg(any(target_os = "linux", windows))]
-    if let Some(sink) = state.frame_sink.lock().unwrap().clone() {
-        let bytes = slice::from_raw_parts(buffer as *const u8, width as usize * height as usize * 4);
-        sink_upload(state, &*sink, bytes, width as usize, height as usize, timestamp);
+    let w = width as usize;
+    let h = height as usize;
+    let bytes = slice::from_raw_parts(buffer as *const u8, w * h * 4);
+
+    if type_ == ffi::PET_POPUP {
+        let composited = {
+            let mut popup = state.popup.lock().unwrap();
+            if !popup.visible {
+                return;
+            }
+            let surface = SoftwareSurface {
+                width: w,
+                height: h,
+                bytes: bytes.to_vec(),
+            };
+            popup.software_popup = Some(surface);
+            let rect = popup.rect;
+            popup
+                .software_view
+                .as_ref()
+                .zip(popup.software_popup.as_ref())
+                .map(|(view, pop)| {
+                    let scale = state.view().scale_factor;
+                    (
+                        view.width,
+                        view.height,
+                        composite_software_popup(view, pop, rect, scale),
+                    )
+                })
+        };
+        if let Some((vw, vh, composited_bytes)) = composited {
+            publish_software_frame(state, &composited_bytes, vw, vh);
+        }
         return;
     }
-    let pixels =
-        slice::from_raw_parts(buffer as *const u32, width as usize * height as usize).to_vec();
-    let n = state.software_frames.fetch_add(1, Ordering::AcqRel) + 1;
-    let milestone = matches!(n, 1 | 2 | 10 | 100 | 1000 | 10000 | 100000);
-    let trace = cef_debug();
-    if milestone || trace {
-        let message = format!(
-            "software paint #{n}: CPU buffer {width}x{height} (on_paint, {} bytes copied)",
-            width as usize * height as usize * 4
-        );
-        if trace {
-            makepad_error_log::trace!("cef", "{}", message);
+
+    let composited = {
+        let mut popup = state.popup.lock().unwrap();
+        if !popup.visible {
+            None
         } else {
-            say!("[makepad-cef] {message}");
+            popup.software_view = Some(SoftwareSurface {
+                width: w,
+                height: h,
+                bytes: bytes.to_vec(),
+            });
+            let rect = popup.rect;
+            popup
+                .software_view
+                .as_ref()
+                .zip(popup.software_popup.as_ref())
+                .map(|(view, pop)| {
+                    let scale = state.view().scale_factor;
+                    composite_software_popup(view, pop, rect, scale)
+                })
         }
+    };
+    if let Some(composited_bytes) = composited {
+        publish_software_frame(state, &composited_bytes, w, h);
+    } else {
+        publish_software_frame(state, bytes, w, h);
     }
-    state.set_frame(CapturedFrame {
-        frame: Frame {
-            width: width as usize,
-            height: height as usize,
-            pixels,
-        },
-        sequence: n,
-        timestamp,
-    });
 }
 
 /// GPU path. CEF hands us an IOSurface out of its pool that is only valid
@@ -4163,7 +4691,7 @@ unsafe extern "system" fn render_on_accelerated_paint(
     info: *const c_void,
 ) {
     release_param(browser);
-    if type_ != ffi::PET_VIEW || info.is_null() {
+    if (type_ != ffi::PET_VIEW && type_ != ffi::PET_POPUP) || info.is_null() {
         return;
     }
     let info = &*(info as *const ffi::cef_accelerated_paint_info_t);
@@ -4179,9 +4707,102 @@ unsafe extern "system" fn render_on_accelerated_paint(
         return;
     }
 
+    if type_ == ffi::PET_POPUP {
+        if cef_debug() {
+            say!(
+                "[makepad-cef] on_accelerated_paint PET_POPUP surface={}x{} visible_rect=({}, {}, {}, {})",
+                width,
+                height,
+                info.extra.visible_rect.x,
+                info.extra.visible_rect.y,
+                info.extra.visible_rect.width,
+                info.extra.visible_rect.height
+            );
+        }
+        let Some(metal) = metal_blit() else { return };
+        let visible = state.popup.lock().unwrap().visible;
+        if !visible {
+            return;
+        }
+        let vis_x = info.extra.visible_rect.x.max(0) as usize;
+        let vis_y = info.extra.visible_rect.y.max(0) as usize;
+        let (src_x, src_y, eff_w, eff_h) = if info.extra.visible_rect.width > 0
+            && info.extra.visible_rect.height > 0
+            && vis_x < width
+            && vis_y < height
+        {
+            (
+                vis_x,
+                vis_y,
+                (info.extra.visible_rect.width as usize).min(width - vis_x),
+                (info.extra.visible_rect.height as usize).min(height - vis_y),
+            )
+        } else {
+            (0, 0, width, height)
+        };
+        if eff_w == 0 || eff_h == 0 {
+            return;
+        }
+        let source = metal_texture_for_iosurface(
+            metal.device(),
+            iosurface,
+            width,
+            height,
+            MTL_PIXEL_FORMAT_BGRA8_UNORM,
+        );
+        if source.is_null() {
+            return;
+        }
+        let Some(cache) = create_metal_cache_texture(metal.device(), eff_w, eff_h) else {
+            let () = msg_send![source, release];
+            return;
+        };
+        let command_buffer: ObjcId = msg_send![metal.queue(), commandBuffer];
+        encode_metal_blit_region(
+            command_buffer,
+            source,
+            (src_x, src_y),
+            cache.texture(),
+            (0, 0),
+            (eff_w, eff_h),
+        );
+        let () = msg_send![command_buffer, commit];
+        let () = msg_send![command_buffer, waitUntilCompleted];
+        let () = msg_send![source, release];
+
+        let cached_popup = Arc::new(cache);
+        let recomposite = {
+            let mut popup = state.popup.lock().unwrap();
+            if !popup.visible {
+                return;
+            }
+            popup.metal_popup = Some(cached_popup.clone());
+            popup
+                .metal_view
+                .clone()
+                .map(|view| (view, popup.rect))
+        };
+        if let Some((view_cache, rect)) = recomposite {
+            publish_metal_cached_view(state, &view_cache, Some((&cached_popup, rect)));
+        }
+        return;
+    }
+
+    let popup_snapshot = {
+        let popup = state.popup.lock().unwrap();
+        if popup.visible {
+            Some((popup.metal_popup.clone(), popup.rect))
+        } else {
+            None
+        }
+    };
+
     let sink = state.frame_sink.lock().unwrap().clone();
     if let Some(sink) = sink {
-        sink_paint(state, &*sink, iosurface, width, height);
+        let popup_opt = popup_snapshot
+            .as_ref()
+            .map(|(tex, rect)| (tex.as_deref(), *rect));
+        sink_paint(state, &*sink, iosurface, width, height, popup_opt);
         return;
     }
 
@@ -4190,11 +4811,7 @@ unsafe extern "system" fn render_on_accelerated_paint(
     let mut copied = (0usize, 0usize);
     let target = state.accel_target.lock().unwrap().clone();
     if let Some(metal) = metal_blit() {
-        if let Some(target) = target.as_ref() {
-            // Blits need identical pixel formats on both sides, so the pool
-            // surface is viewed with the destination's BGRA8 format. CEF on
-            // macOS reports BGRA_8888; the format is recorded in the stats so
-            // a mismatch is visible instead of silent.
+        if target.is_some() || popup_snapshot.is_some() {
             let source = metal_texture_for_iosurface(
                 metal.device(),
                 iosurface,
@@ -4203,34 +4820,47 @@ unsafe extern "system" fn render_on_accelerated_paint(
                 MTL_PIXEL_FORMAT_BGRA8_UNORM,
             );
             if !source.is_null() {
-                let copy_width = width.min(target.width) as u64;
-                let copy_height = height.min(target.height) as u64;
-                let command_buffer: ObjcId = msg_send![metal.queue(), commandBuffer];
-                let encoder: ObjcId = msg_send![command_buffer, blitCommandEncoder];
-                let origin = MTLOrigin { x: 0, y: 0, z: 0 };
-                let size = MTLSize {
-                    width: copy_width,
-                    height: copy_height,
-                    depth: 1,
+                let view_cache = if popup_snapshot.is_some() {
+                    create_metal_cache_texture(metal.device(), width, height)
+                } else {
+                    None
                 };
-                let () = msg_send![
-                    encoder,
-                    copyFromTexture: source
-                    sourceSlice: 0u64
-                    sourceLevel: 0u64
-                    sourceOrigin: origin
-                    sourceSize: size
-                    toTexture: target.texture as ObjcId
-                    destinationSlice: 0u64
-                    destinationLevel: 0u64
-                    destinationOrigin: origin
-                ];
-                let () = msg_send![encoder, endEncoding];
+                let command_buffer: ObjcId = msg_send![metal.queue(), commandBuffer];
+                if let Some(cache) = view_cache.as_ref() {
+                    encode_metal_blit_region(
+                        command_buffer,
+                        source,
+                        (0, 0),
+                        cache.texture(),
+                        (0, 0),
+                        (width, height),
+                    );
+                }
+                if let Some(target) = target.as_ref() {
+                    let popup_overlay = popup_snapshot
+                        .as_ref()
+                        .and_then(|(tex, rect)| tex.as_deref().map(|t| (t, *rect)));
+                    copied = encode_metal_view_and_popup(
+                        state,
+                        metal,
+                        command_buffer,
+                        source,
+                        (width, height),
+                        target.texture as ObjcId,
+                        (target.width, target.height),
+                        popup_overlay,
+                    );
+                    blitted = true;
+                }
                 let () = msg_send![command_buffer, commit];
                 let () = msg_send![command_buffer, waitUntilCompleted];
                 let () = msg_send![source, release];
-                copied = (copy_width as usize, copy_height as usize);
-                blitted = true;
+                if let Some(cache) = view_cache {
+                    let mut popup = state.popup.lock().unwrap();
+                    if popup.visible {
+                        popup.metal_view = Some(Arc::new(cache));
+                    }
+                }
             }
         }
     }
@@ -4506,56 +5136,159 @@ fn sink_stats(state: &SharedBrowserState, width: usize, height: usize, copied: (
     }
 }
 
-/// The sink path of an accelerated paint: a slot of the sink's ring takes
-/// the frame (GPU copy, waited on), stamped with this callback's time and
-/// the probes read from CEF's own surface while it is still ours.
 #[cfg(target_os = "macos")]
-unsafe fn sink_paint(state: &SharedBrowserState, sink: &dyn crate::FrameSink, iosurface: *mut c_void, width: usize, height: usize) {
-    let timestamp = state.capture_timestamp(state.navigation_epoch.load(Ordering::Acquire));
-    let Some(metal) = metal_blit() else { return };
-    let Some(target) = sink.acquire(width, height) else {
-        state.accel.lock().unwrap().dropped_no_target += 1;
-        return;
-    };
-    let Some(dest) = sink_target(state, metal, target) else {
-        sink.abandon(target.slot);
-        return;
-    };
-    let source = metal_texture_for_iosurface(metal.device(), iosurface, width, height, MTL_PIXEL_FORMAT_BGRA8_UNORM);
-    if source.is_null() {
-        sink.abandon(target.slot);
+unsafe fn encode_metal_blit_region(
+    command_buffer: ObjcId,
+    source: ObjcId,
+    src_origin: (usize, usize),
+    dest: ObjcId,
+    dst_origin: (usize, usize),
+    size: (usize, usize),
+) {
+    if size.0 == 0 || size.1 == 0 {
         return;
     }
-    let copy = (width.min(dest.width), height.min(dest.height));
-    let started = std::time::Instant::now();
-    let command_buffer: ObjcId = msg_send![metal.queue(), commandBuffer];
     let encoder: ObjcId = msg_send![command_buffer, blitCommandEncoder];
-    let origin = MTLOrigin { x: 0, y: 0, z: 0 };
-    let size = MTLSize { width: copy.0 as u64, height: copy.1 as u64, depth: 1 };
     let () = msg_send![
         encoder,
         copyFromTexture: source
         sourceSlice: 0u64
         sourceLevel: 0u64
-        sourceOrigin: origin
-        sourceSize: size
-        toTexture: dest.texture as ObjcId
+        sourceOrigin: MTLOrigin {
+            x: src_origin.0 as u64,
+            y: src_origin.1 as u64,
+            z: 0,
+        }
+        sourceSize: MTLSize {
+            width: size.0 as u64,
+            height: size.1 as u64,
+            depth: 1,
+        }
+        toTexture: dest
         destinationSlice: 0u64
         destinationLevel: 0u64
-        destinationOrigin: origin
+        destinationOrigin: MTLOrigin {
+            x: dst_origin.0 as u64,
+            y: dst_origin.1 as u64,
+            z: 0,
+        }
     ];
     let () = msg_send![encoder, endEncoding];
-    let () = msg_send![command_buffer, commit];
-    let () = msg_send![command_buffer, waitUntilCompleted];
-    let () = msg_send![source, release];
-    let micros = started.elapsed().as_micros() as u64;
-    let probes = read_probes(iosurface, width, height, &sink.probes());
-    sink.publish(target.slot, copy, timestamp, &probes);
+}
+
+#[cfg(target_os = "macos")]
+unsafe fn encode_metal_popup_overlay(
+    metal: &MetalBlit,
+    command_buffer: ObjcId,
+    dest_texture: ObjcId,
+    popup: &MetalTextureCache,
+    blit: PopupBlit,
+) {
+    let pipeline = metal.popup_pipeline();
+    if pipeline.is_null() {
+        encode_metal_blit_region(
+            command_buffer,
+            popup.texture(),
+            (blit.src_x, blit.src_y),
+            dest_texture,
+            (blit.dst_x, blit.dst_y),
+            (blit.width, blit.height),
+        );
+        return;
+    }
+    let pass_desc: ObjcId = msg_send![class!(MTLRenderPassDescriptor), new];
+    if pass_desc.is_null() {
+        return;
+    }
+    let attachments: ObjcId = msg_send![pass_desc, colorAttachments];
+    let color0: ObjcId = msg_send![attachments, objectAtIndexedSubscript: 0u64];
+    let () = msg_send![color0, setTexture: dest_texture];
+    let () = msg_send![color0, setLoadAction: MTL_LOAD_ACTION_LOAD];
+    let () = msg_send![color0, setStoreAction: MTL_STORE_ACTION_STORE];
+
+    let render_encoder: ObjcId = msg_send![
+        command_buffer,
+        renderCommandEncoderWithDescriptor: pass_desc
+    ];
+    let () = msg_send![pass_desc, release];
+    if render_encoder.is_null() {
+        return;
+    }
+    let viewport = MTLViewport {
+        origin_x: blit.dst_x as f64,
+        origin_y: blit.dst_y as f64,
+        width: blit.width as f64,
+        height: blit.height as f64,
+        znear: 0.0,
+        zfar: 1.0,
+    };
+    let uv_rect: [f32; 4] = [
+        blit.src_x as f32 / popup.width as f32,
+        blit.src_y as f32 / popup.height as f32,
+        (blit.src_x + blit.width) as f32 / popup.width as f32,
+        (blit.src_y + blit.height) as f32 / popup.height as f32,
+    ];
+    let () = msg_send![render_encoder, setRenderPipelineState: pipeline];
+    let () = msg_send![render_encoder, setViewport: viewport];
+    let () = msg_send![
+        render_encoder,
+        setVertexBytes: uv_rect.as_ptr() as *const c_void
+        length: std::mem::size_of::<[f32; 4]>() as u64
+        atIndex: 0u64
+    ];
+    let () = msg_send![render_encoder, setFragmentTexture: popup.texture() atIndex: 0u64];
+    let () = msg_send![
+        render_encoder,
+        drawPrimitives: MTL_PRIMITIVE_TYPE_TRIANGLE_STRIP
+        vertexStart: 0u64
+        vertexCount: 4u64
+    ];
+    let () = msg_send![render_encoder, endEncoding];
+}
+
+#[cfg(target_os = "macos")]
+unsafe fn encode_metal_view_and_popup(
+    state: &SharedBrowserState,
+    metal: &MetalBlit,
+    command_buffer: ObjcId,
+    view_texture: ObjcId,
+    view_size: (usize, usize),
+    dest_texture: ObjcId,
+    dest_size: (usize, usize),
+    popup: Option<(&MetalTextureCache, PopupRect)>,
+) -> (usize, usize) {
+    let copy = (view_size.0.min(dest_size.0), view_size.1.min(dest_size.1));
+    encode_metal_blit_region(command_buffer, view_texture, (0, 0), dest_texture, (0, 0), copy);
+    if let Some((popup_tex, popup_rect)) = popup {
+        let scale = state.view().scale_factor;
+        if let Some(blit) =
+            compute_popup_blit(popup_rect, scale, (popup_tex.width, popup_tex.height), copy)
+        {
+            encode_metal_popup_overlay(metal, command_buffer, dest_texture, popup_tex, blit);
+        }
+    }
+    copy
+}
+
+#[cfg(target_os = "macos")]
+unsafe fn publish_metal_sink_slot(
+    state: &SharedBrowserState,
+    sink: &dyn crate::FrameSink,
+    slot: usize,
+    probe_surface: *mut c_void,
+    probe_size: (usize, usize),
+    view_size: (usize, usize),
+    copy: (usize, usize),
+    micros: u64,
+    timestamp: CaptureTimestamp,
+) {
+    let probes = read_probes(probe_surface, probe_size.0, probe_size.1, &sink.probes());
+    sink.publish(slot, copy, timestamp, &probes);
     let frames = {
         let mut stats = state.accel.lock().unwrap();
         stats.frames += 1;
-        stats.last_width = width;
-        stats.last_height = height;
+        stats.last_width = view_size.0;
+        stats.last_height = view_size.1;
         stats.last_blit_micros = micros;
         stats.total_blit_micros += micros;
         stats.last_copy_width = copy.0;
@@ -4563,7 +5296,179 @@ unsafe fn sink_paint(state: &SharedBrowserState, sink: &dyn crate::FrameSink, io
         stats.frames
     };
     if matches!(frames, 1 | 2 | 10 | 100 | 1000 | 10000 | 100000) {
-        say!("[makepad-cef] accelerated paint #{frames} into sink slot {}: {width}x{height}, blit {micros}us", target.slot);
+        say!(
+            "[makepad-cef] accelerated paint #{frames} into sink slot {slot}: {}x{}, blit {micros}us",
+            view_size.0,
+            view_size.1
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+unsafe fn publish_metal_cached_view(
+    state: &SharedBrowserState,
+    view: &MetalTextureCache,
+    popup: Option<(&MetalTextureCache, PopupRect)>,
+) {
+    let Some(metal) = metal_blit() else { return };
+    if let Some(sink) = state.frame_sink.lock().unwrap().clone() {
+        let timestamp = state.capture_timestamp(state.navigation_epoch.load(Ordering::Acquire));
+        let Some(target) = sink.acquire(view.width, view.height) else {
+            state.accel.lock().unwrap().dropped_no_target += 1;
+            return;
+        };
+        let Some(dest) = sink_target(state, metal, target) else {
+            sink.abandon(target.slot);
+            return;
+        };
+        let started = std::time::Instant::now();
+        let command_buffer: ObjcId = msg_send![metal.queue(), commandBuffer];
+        let copy = encode_metal_view_and_popup(
+            state,
+            metal,
+            command_buffer,
+            view.texture(),
+            (view.width, view.height),
+            dest.texture as ObjcId,
+            (dest.width, dest.height),
+            popup,
+        );
+        let () = msg_send![command_buffer, commit];
+        let () = msg_send![command_buffer, waitUntilCompleted];
+        let micros = started.elapsed().as_micros() as u64;
+        publish_metal_sink_slot(
+            state,
+            &*sink,
+            target.slot,
+            dest.iosurface as *mut c_void,
+            copy,
+            (view.width, view.height),
+            copy,
+            micros,
+            timestamp,
+        );
+        return;
+    }
+
+    let Some(target) = state.accel_target.lock().unwrap().clone() else {
+        return;
+    };
+    let command_buffer: ObjcId = msg_send![metal.queue(), commandBuffer];
+    encode_metal_view_and_popup(
+        state,
+        metal,
+        command_buffer,
+        view.texture(),
+        (view.width, view.height),
+        target.texture as ObjcId,
+        (target.width, target.height),
+        popup,
+    );
+    let () = msg_send![command_buffer, commit];
+    let () = msg_send![command_buffer, waitUntilCompleted];
+    state.accel_frames.fetch_add(1, Ordering::AcqRel);
+}
+
+/// The sink path of an accelerated paint: a slot of the sink's ring takes
+/// the frame (GPU copy, waited on), stamped with this callback's time and
+/// the probes read from the surface while it is still ours. When `popup` is
+/// `Some`, the view is cached for popup repaints and any active popup is
+/// blended over the slot in the same command buffer.
+#[cfg(target_os = "macos")]
+unsafe fn sink_paint(
+    state: &SharedBrowserState,
+    sink: &dyn crate::FrameSink,
+    iosurface: *mut c_void,
+    width: usize,
+    height: usize,
+    popup: Option<(Option<&MetalTextureCache>, PopupRect)>,
+) {
+    let timestamp = state.capture_timestamp(state.navigation_epoch.load(Ordering::Acquire));
+    let Some(metal) = metal_blit() else { return };
+    let target = sink.acquire(width, height);
+    if target.is_none() {
+        state.accel.lock().unwrap().dropped_no_target += 1;
+        if popup.is_none() {
+            return;
+        }
+    }
+    let dest = target.and_then(|t| match sink_target(state, metal, t) {
+        Some(d) => Some((t, d)),
+        None => {
+            sink.abandon(t.slot);
+            None
+        }
+    });
+    if dest.is_none() && popup.is_none() {
+        return;
+    }
+    let source = metal_texture_for_iosurface(
+        metal.device(),
+        iosurface,
+        width,
+        height,
+        MTL_PIXEL_FORMAT_BGRA8_UNORM,
+    );
+    if source.is_null() {
+        if let Some((t, _)) = dest {
+            sink.abandon(t.slot);
+        }
+        return;
+    }
+    let view_cache = if popup.is_some() {
+        create_metal_cache_texture(metal.device(), width, height)
+    } else {
+        None
+    };
+
+    let started = std::time::Instant::now();
+    let command_buffer: ObjcId = msg_send![metal.queue(), commandBuffer];
+    if let Some(cache) = view_cache.as_ref() {
+        encode_metal_blit_region(command_buffer, source, (0, 0), cache.texture(), (0, 0), (width, height));
+    }
+    let popup_overlay = popup.and_then(|(tex, rect)| tex.map(|t| (t, rect)));
+    let composited_copy = dest.as_ref().map(|(t, d)| {
+        let copy = encode_metal_view_and_popup(
+            state,
+            metal,
+            command_buffer,
+            source,
+            (width, height),
+            d.texture as ObjcId,
+            (d.width, d.height),
+            popup_overlay,
+        );
+        (t.slot, d, copy)
+    });
+    let () = msg_send![command_buffer, commit];
+    let () = msg_send![command_buffer, waitUntilCompleted];
+    let () = msg_send![source, release];
+    let micros = started.elapsed().as_micros() as u64;
+
+    if let Some(cache) = view_cache {
+        let mut guard = state.popup.lock().unwrap();
+        if guard.visible {
+            guard.metal_view = Some(Arc::new(cache));
+        }
+    }
+
+    if let Some((slot, d, copy)) = composited_copy {
+        let (probe_surface, probe_size) = if popup_overlay.is_some() {
+            (d.iosurface as *mut c_void, copy)
+        } else {
+            (iosurface, (width, height))
+        };
+        publish_metal_sink_slot(
+            state,
+            sink,
+            slot,
+            probe_surface,
+            probe_size,
+            (width, height),
+            copy,
+            micros,
+            timestamp,
+        );
     }
 }
 
@@ -8270,5 +9175,127 @@ mod tests {
             }
         }
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn compute_popup_blit_scales_and_clips_to_view_bounds() {
+        // Retina 2x placement inside view.
+        assert_eq!(
+            compute_popup_blit(
+                PopupRect { x: 10, y: 20, width: 50, height: 30 },
+                2.0,
+                (100, 60),
+                (400, 300),
+            ),
+            Some(PopupBlit {
+                src_x: 0,
+                src_y: 0,
+                dst_x: 20,
+                dst_y: 40,
+                width: 100,
+                height: 60,
+            })
+        );
+
+        // Negative origin clips the leading edge of the popup.
+        assert_eq!(
+            compute_popup_blit(
+                PopupRect { x: -5, y: -3, width: 40, height: 20 },
+                2.0,
+                (80, 40),
+                (200, 200),
+            ),
+            Some(PopupBlit {
+                src_x: 10,
+                src_y: 6,
+                dst_x: 0,
+                dst_y: 0,
+                width: 70,
+                height: 34,
+            })
+        );
+
+        // Overflow past right/bottom edge clips to remaining view area.
+        assert_eq!(
+            compute_popup_blit(
+                PopupRect { x: 90, y: 80, width: 50, height: 40 },
+                1.0,
+                (50, 40),
+                (100, 100),
+            ),
+            Some(PopupBlit {
+                src_x: 0,
+                src_y: 0,
+                dst_x: 90,
+                dst_y: 80,
+                width: 10,
+                height: 20,
+            })
+        );
+
+        // Completely outside or empty returns None.
+        assert_eq!(
+            compute_popup_blit(
+                PopupRect { x: 100, y: 0, width: 20, height: 20 },
+                1.0,
+                (20, 20),
+                (100, 100),
+            ),
+            None
+        );
+        assert_eq!(
+            compute_popup_blit(
+                PopupRect { x: 10, y: 10, width: 0, height: 20 },
+                1.0,
+                (20, 20),
+                (100, 100),
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn composite_bgra_premultiplied_blends_opaque_transparent_and_translucent_pixels() {
+        // 4x2 opaque blue background (BGRA = [200, 100, 50, 255]).
+        let mut dst = Vec::new();
+        for _ in 0..8 {
+            dst.extend_from_slice(&[200, 100, 50, 255]);
+        }
+        // 2x1 popup:
+        // pixel 0: transparent [0, 0, 0, 0] -> leaves dst unchanged
+        // pixel 1: 50% premultiplied red [0, 0, 128, 128] -> blends over dst
+        // Row 2 (2x2 popup):
+        // pixel (0,1): opaque green [0, 255, 0, 255] -> replaces dst
+        // pixel (1,1): opaque white [255, 255, 255, 255] -> replaces dst
+        let src = vec![
+            0, 0, 0, 0,
+            0, 0, 128, 128,
+            0, 255, 0, 255,
+            255, 255, 255, 255,
+        ];
+        let blit = PopupBlit {
+            src_x: 0,
+            src_y: 0,
+            dst_x: 1,
+            dst_y: 0,
+            width: 2,
+            height: 2,
+        };
+        composite_bgra_premultiplied(&mut dst, 4, &src, 2, blit);
+
+        let px = |x: usize, y: usize| -> [u8; 4] {
+            let i = (y * 4 + x) * 4;
+            [dst[i], dst[i + 1], dst[i + 2], dst[i + 3]]
+        };
+        // Untouched outside popup rect.
+        assert_eq!(px(0, 0), [200, 100, 50, 255]);
+        assert_eq!(px(3, 1), [200, 100, 50, 255]);
+        // Transparent popup pixel keeps background.
+        assert_eq!(px(1, 0), [200, 100, 50, 255]);
+        // Translucent premultiplied red over background: s + round(d * (255 - 128) / 255).
+        assert_eq!(px(2, 0), [100, 50, 153, 255]);
+        // Opaque pixels replace background cleanly.
+        assert_eq!(px(1, 1), [0, 255, 0, 255]);
+        assert_eq!(px(2, 1), [255, 255, 255, 255]);
     }
 }

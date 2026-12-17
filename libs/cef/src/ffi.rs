@@ -216,6 +216,7 @@ pub const LOGSEVERITY_INFO: cef_log_severity_t = 2;
 pub const LOGSEVERITY_DISABLE: cef_log_severity_t = 99;
 pub const LOG_ITEMS_DEFAULT: cef_log_items_t = 0;
 pub const PET_VIEW: cef_paint_element_type_t = 0;
+pub const PET_POPUP: cef_paint_element_type_t = 1;
 pub const MBT_LEFT: cef_mouse_button_type_t = 0;
 pub const MBT_MIDDLE: cef_mouse_button_type_t = 1;
 pub const MBT_RIGHT: cef_mouse_button_type_t = 2;
