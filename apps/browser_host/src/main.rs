@@ -95,6 +95,7 @@ struct Page {
     last_ime_caret: Option<(i32, i32, i32, i32)>,
     last_cursor: MouseCursor,
     last_drag_op: u32,
+    last_tooltip: String,
     devtools_port_sent: bool,
     devtools_target_request: Option<DevToolsTargetRequest>,
 }
@@ -169,6 +170,7 @@ impl Page {
             last_ime_caret: None,
             last_cursor: MouseCursor::Default,
             last_drag_op: 0,
+            last_tooltip: String::new(),
             devtools_port_sent: false,
             devtools_target_request: None,
         }
@@ -515,6 +517,7 @@ impl App {
             page.last_ime_caret = None;
             page.last_cursor = MouseCursor::Default;
             page.last_drag_op = 0;
+            page.last_tooltip.clear();
             page.devtools_port_sent = false;
             page.document_script = document_script;
             page.navigate(&url);
@@ -560,6 +563,7 @@ impl App {
             page.last_ime_caret = None;
             page.last_cursor = MouseCursor::Default;
             page.last_drag_op = 0;
+            page.last_tooltip.clear();
             page.devtools_port_sent = false;
             if self.focus == Some(view) {
                 self.focus = None;
@@ -773,9 +777,10 @@ impl App {
                     cef.cursor_type(),
                     cef.take_start_drag_requests(),
                     cef.drag_operation(),
+                    cef.tooltip(),
                 )
             });
-            let Some((started, shown, popups, external_urls, popup_browsers, file_dialogs, download_requests, download_updates, js_dialogs, auth_requests, permission_requests, context_menus, clipboard_writes, closed, console, evaluations, ime_caret, cursor_type, start_drags, drag_op)) = polled else {
+            let Some((started, shown, popups, external_urls, popup_browsers, file_dialogs, download_requests, download_updates, js_dialogs, auth_requests, permission_requests, context_menus, clipboard_writes, closed, console, evaluations, ime_caret, cursor_type, start_drags, drag_op, tooltip)) = polled else {
                 // No page yet (it waits for its size): keep what waits.
                 page.evals = evals;
                 continue;
@@ -804,6 +809,10 @@ impl App {
             if page.last_drag_op != drag_op {
                 page.last_drag_op = drag_op;
                 Self::send(view, ViewEvent::DragOperation { op: drag_op });
+            }
+            if page.last_tooltip != tooltip {
+                page.last_tooltip = tooltip.clone();
+                Self::send(view, ViewEvent::TooltipChanged { text: tooltip });
             }
             if !page.devtools_port_sent {
                 if let Some(port) = makepad_cef::remote_debugging_port() {
@@ -1027,6 +1036,7 @@ impl App {
             page.last_ime_caret = None;
             page.last_cursor = MouseCursor::Default;
             page.last_drag_op = 0;
+            page.last_tooltip.clear();
             page.devtools_port_sent = false;
             let window_id = page.window.window_id().id();
             Self::send(parent_view, ViewEvent::PopupWindow { popup_id, url, window_id, popup_token });

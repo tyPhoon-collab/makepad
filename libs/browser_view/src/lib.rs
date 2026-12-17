@@ -66,6 +66,8 @@ pub struct ViewState {
     pub ime_caret: Option<(i32, i32, i32, i32)>,
     /// Mouse cursor shape requested by the page.
     pub cursor: MouseCursor,
+    /// Tooltip text requested by the page.
+    pub tooltip: String,
     /// Current drag operation mask negotiated by the page (`0` = none).
     pub drag_operation: u32,
     pub devtools_target: Option<Result<String, String>>,
@@ -851,6 +853,9 @@ impl BrowserViews {
             }
             ViewEvent::CursorChanged { cursor } => {
                 state.cursor = cursor;
+            }
+            ViewEvent::TooltipChanged { text } => {
+                state.tooltip = text;
             }
             ViewEvent::StartDragging { files, text, url, allowed_ops, x, y } => {
                 state.start_drags.push(StartDragEvent { files, text, url, allowed_ops, x, y });

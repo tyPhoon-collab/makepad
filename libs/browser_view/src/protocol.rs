@@ -129,6 +129,8 @@ pub enum ViewEvent {
     ImeCaret { x: i32, y: i32, width: i32, height: i32 },
     /// Mouse cursor shape requested by the page.
     CursorChanged { cursor: MouseCursor },
+    /// Tooltip text requested by the page (empty hides).
+    TooltipChanged { text: String },
     /// The page started an HTML5 drag operation.
     StartDragging { files: Vec<String>, text: Option<String>, url: Option<String>, allowed_ops: u32, x: i32, y: i32 },
     /// Drag operation mask negotiated by the page (`DRAG_OP_*`).
@@ -224,6 +226,7 @@ mod tests {
             ViewEvent::Evaluated { id: 7, ok: true, value: "2".into() },
             ViewEvent::ImeCaret { x: 10, y: 20, width: 8, height: 18 },
             ViewEvent::CursorChanged { cursor: MouseCursor::Hand },
+            ViewEvent::TooltipChanged { text: "Help".into() },
             ViewEvent::StartDragging { files: vec![], text: Some("drag".into()), url: None, allowed_ops: 17, x: 12, y: 34 },
             ViewEvent::DragOperation { op: 1 },
             ViewEvent::DevToolsReady { port: 9222 },

@@ -695,6 +695,7 @@ struct SharedBrowserState {
     selection: Mutex<String>,
     ime_caret: Mutex<Option<(i32, i32, i32, i32)>>,
     cursor_type: AtomicI32,
+    tooltip: Mutex<String>,
     start_drag_requests: Mutex<Vec<StartDragRequest>>,
     drag_cursor_op: AtomicU32,
     source_drag_data: Mutex<Option<CefDragDataPtr>>,
@@ -6833,6 +6834,18 @@ unsafe extern "system" fn display_on_cursor_change(
     1
 }
 
+unsafe extern "system" fn display_on_tooltip(
+    self_: *mut ffi::cef_display_handler_t,
+    browser: *mut ffi::cef_browser_t,
+    text: *mut ffi::cef_string_t,
+) -> c_int {
+    release_param(browser);
+    let handler = self_ as *mut DisplayHandler;
+    let state = &(*handler).state;
+    *state.tooltip.lock().unwrap() = cef_string_to_string(text);
+    1
+}
+
 impl DisplayHandler {
     fn allocate(state: Arc<SharedBrowserState>) -> *mut DisplayHandler {
         Box::into_raw(Box::new(Self {
@@ -6848,7 +6861,7 @@ impl DisplayHandler {
                 on_title_change: Some(display_on_title_change),
                 on_favicon_urlchange: Some(display_on_favicon_urlchange),
                 on_fullscreen_mode_change: None,
-                on_tooltip: None,
+                on_tooltip: Some(display_on_tooltip),
                 on_status_message: None,
                 on_console_message: Some(display_on_console_message),
                 on_auto_resize: None,
@@ -8016,6 +8029,10 @@ impl Browser {
 
     pub fn drag_operation(&self) -> u32 {
         self.state.drag_cursor_op.load(Ordering::Relaxed)
+    }
+
+    pub fn tooltip(&self) -> String {
+        self.state.tooltip.lock().unwrap().clone()
     }
 
     pub fn take_context_menu_requests(&mut self) -> Vec<ContextMenuRequest> {
