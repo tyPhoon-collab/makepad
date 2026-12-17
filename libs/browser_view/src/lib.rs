@@ -64,6 +64,8 @@ pub struct ViewState {
     pub navigation_epoch: u64,
     /// Active IME composition caret rectangle in page points.
     pub ime_caret: Option<(i32, i32, i32, i32)>,
+    /// Mouse cursor shape requested by the page.
+    pub cursor: MouseCursor,
     pub devtools_target: Option<Result<String, String>>,
     /// The page failed (or the host went away); it shows nothing more.
     pub error: Option<String>,
@@ -612,11 +614,12 @@ impl BrowserViews {
     /// Hand a hit of the view showing page `id` to it; `local` maps an
     /// absolute position to the page's points.
     pub fn forward_hit(&mut self, cx: &mut Cx, id: ViewId, hit: &Hit, local: impl Fn(Vec2d) -> Option<Vec2d>) -> Forwarded {
+        let cursor = self.views.iter().find(|view| view.id == id).map(|view| view.state.cursor).unwrap_or(self.cursor);
         let Some(hosted) = self.hosted_mut(id) else { return Forwarded::No };
         let forwarded = forward_hit(hosted, hit, local);
         hosted.ensure_beat(cx);
         if let Hit::FingerHoverIn(_) | Hit::FingerHoverOver(_) = hit {
-            cx.set_cursor(self.cursor);
+            cx.set_cursor(cursor);
         }
         self.flush();
         forwarded
@@ -828,6 +831,9 @@ impl BrowserViews {
             ViewEvent::ImeCaret { x, y, width, height } => {
                 state.ime_caret = Some((x, y, width, height));
                 return false;
+            }
+            ViewEvent::CursorChanged { cursor } => {
+                state.cursor = cursor;
             }
             ViewEvent::DevToolsReady { port } => {
                 *devtools_port = Some(port);

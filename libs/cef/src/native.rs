@@ -1,7 +1,7 @@
 use crate::{
     ffi, AudioCaptureConfig, AudioCaptureStats, AudioEvent, AudioFormat, AudioPacket, AuthRequest,
     BootstrapResult, CapturedFrame, CaptureTimestamp, ConsoleMessage, ContextMenuItem,
-    ContextMenuRequest, DownloadRequest, DownloadState,
+    ContextMenuRequest, CursorType, DownloadRequest, DownloadState,
     DownloadUpdate, Error, Evaluation, FileDialogMode, FileDialogRequest, Frame, JsDialogKind,
     JsDialogRequest, PopupRequest, Result, SitePermissionRequest, SITE_PERMISSION_CAMERA,
     SITE_PERMISSION_DESKTOP_CAPTURE, SITE_PERMISSION_GEOLOCATION, SITE_PERMISSION_MICROPHONE,
@@ -38,7 +38,7 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 use std::slice;
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -692,6 +692,7 @@ struct SharedBrowserState {
     /// embedder's clipboard. Written and read on the thread that pumps CEF.
     selection: Mutex<String>,
     ime_caret: Mutex<Option<(i32, i32, i32, i32)>>,
+    cursor_type: AtomicI32,
 }
 
 static REMOTE_DEBUGGING_PORT: AtomicU16 = AtomicU16::new(0);
@@ -6776,6 +6777,20 @@ impl DownloadHandler {
     }
 }
 
+unsafe extern "system" fn display_on_cursor_change(
+    self_: *mut ffi::cef_display_handler_t,
+    browser: *mut ffi::cef_browser_t,
+    _cursor: ffi::cef_cursor_handle_t,
+    type_: ffi::cef_cursor_type_t,
+    _custom_cursor_info: *const ffi::cef_cursor_info_t,
+) -> c_int {
+    release_param(browser);
+    let handler = self_ as *mut DisplayHandler;
+    let state = &(*handler).state;
+    state.cursor_type.store(type_, Ordering::Relaxed);
+    1
+}
+
 impl DisplayHandler {
     fn allocate(state: Arc<SharedBrowserState>) -> *mut DisplayHandler {
         Box::into_raw(Box::new(Self {
@@ -6796,7 +6811,7 @@ impl DisplayHandler {
                 on_console_message: Some(display_on_console_message),
                 on_auto_resize: None,
                 on_loading_progress_change: Some(display_on_loading_progress_change),
-                on_cursor_change: None,
+                on_cursor_change: Some(display_on_cursor_change),
                 on_media_access_change: None,
                 on_contents_bounds_change: None,
                 get_root_window_screen_rect: None,
@@ -8629,6 +8644,37 @@ impl Browser {
 
     pub fn ime_caret_rect(&self) -> Option<(i32, i32, i32, i32)> {
         *self.state.ime_caret.lock().unwrap()
+    }
+
+    pub fn cursor_type(&self) -> CursorType {
+        match self.state.cursor_type.load(Ordering::Relaxed) {
+            0 => CursorType::Pointer,
+            1 => CursorType::Cross,
+            2 => CursorType::Hand,
+            3 => CursorType::IBeam,
+            4 | 34 => CursorType::Wait,
+            5 => CursorType::Help,
+            6 => CursorType::EastResize,
+            7 => CursorType::NorthResize,
+            8 => CursorType::NorthEastResize,
+            9 => CursorType::NorthWestResize,
+            10 => CursorType::SouthResize,
+            11 => CursorType::SouthEastResize,
+            12 => CursorType::SouthWestResize,
+            13 => CursorType::WestResize,
+            14 => CursorType::NorthSouthResize,
+            15 => CursorType::EastWestResize,
+            16 => CursorType::NorthEastSouthWestResize,
+            17 => CursorType::NorthWestSouthEastResize,
+            18 => CursorType::ColumnResize,
+            19 => CursorType::RowResize,
+            29 => CursorType::Move,
+            37 => CursorType::None,
+            38 => CursorType::NotAllowed,
+            41 => CursorType::Grab,
+            42 => CursorType::Grabbing,
+            _ => CursorType::Pointer,
+        }
     }
     pub fn enable_audio_capture(&mut self, config: AudioCaptureConfig) {
         if self.audio.is_none() {

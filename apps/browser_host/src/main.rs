@@ -22,7 +22,7 @@ use makepad_app_host::{AudioRecord, AudioRingPacket, AudioRingSetup, ProducerAud
 use makepad_browser_view::cef_input;
 use makepad_browser_view::protocol::{self, ViewEvent, ViewOp};
 use makepad_cef::{
-    AudioCaptureConfig, AudioEvent, BootstrapResult, Browser, CaptureTimestamp,
+    AudioCaptureConfig, AudioEvent, BootstrapResult, Browser, CaptureTimestamp, CursorType,
     DevToolsTargetRequest, DownloadState, FileDialogMode, FrameSink, SinkTarget,
 };
 use makepad_widgets::makepad_platform::makepad_micro_serde::{DeJson, JsonValue, SerJson};
@@ -93,6 +93,7 @@ struct Page {
     audio_start: bool,
     audio_backlog: VecDeque<AudioRecord>,
     last_ime_caret: Option<(i32, i32, i32, i32)>,
+    last_cursor: MouseCursor,
     devtools_port_sent: bool,
     devtools_target_request: Option<DevToolsTargetRequest>,
 }
@@ -165,6 +166,7 @@ impl Page {
             audio_start: false,
             audio_backlog: VecDeque::new(),
             last_ime_caret: None,
+            last_cursor: MouseCursor::Default,
             devtools_port_sent: false,
             devtools_target_request: None,
         }
@@ -499,6 +501,7 @@ impl App {
             page.dark = Some(dark);
             page.hidden = Some(false);
             page.last_ime_caret = None;
+            page.last_cursor = MouseCursor::Default;
             page.devtools_port_sent = false;
             page.document_script = document_script;
             page.navigate(&url);
@@ -542,6 +545,7 @@ impl App {
             page.pressed = MouseButton::empty();
             page.composing = false;
             page.last_ime_caret = None;
+            page.last_cursor = MouseCursor::Default;
             page.devtools_port_sent = false;
             if self.focus == Some(view) {
                 self.focus = None;
@@ -752,9 +756,10 @@ impl App {
                     cef.take_console_messages(),
                     cef.take_evaluations(),
                     cef.ime_caret_rect(),
+                    cef.cursor_type(),
                 )
             });
-            let Some((started, shown, popups, external_urls, popup_browsers, file_dialogs, download_requests, download_updates, js_dialogs, auth_requests, permission_requests, context_menus, clipboard_writes, closed, console, evaluations, ime_caret)) = polled else {
+            let Some((started, shown, popups, external_urls, popup_browsers, file_dialogs, download_requests, download_updates, js_dialogs, auth_requests, permission_requests, context_menus, clipboard_writes, closed, console, evaluations, ime_caret, cursor_type)) = polled else {
                 // No page yet (it waits for its size): keep what waits.
                 page.evals = evals;
                 continue;
@@ -764,6 +769,11 @@ impl App {
                     page.last_ime_caret = Some(rect);
                     Self::send(view, ViewEvent::ImeCaret { x: rect.0, y: rect.1, width: rect.2, height: rect.3 });
                 }
+            }
+            let cursor = cef_cursor_to_makepad(cursor_type);
+            if page.last_cursor != cursor {
+                page.last_cursor = cursor;
+                Self::send(view, ViewEvent::CursorChanged { cursor });
             }
             if !page.devtools_port_sent {
                 if let Some(port) = makepad_cef::remote_debugging_port() {
@@ -939,6 +949,7 @@ impl App {
                 page.pressed = MouseButton::empty();
                 page.composing = false;
                 page.last_ime_caret = None;
+                page.last_cursor = MouseCursor::Default;
                 page.devtools_port_sent = false;
                 if self.focus == Some(view) {
                     self.focus = None;
@@ -983,6 +994,7 @@ impl App {
             page.error_sent = false;
             page.hidden = Some(false);
             page.last_ime_caret = None;
+            page.last_cursor = MouseCursor::Default;
             page.devtools_port_sent = false;
             let window_id = page.window.window_id().id();
             Self::send(parent_view, ViewEvent::PopupWindow { popup_id, url, window_id, popup_token });
@@ -1070,6 +1082,36 @@ pub fn run() {
         std::process::exit(code);
     }
     run_app(app_main);
+}
+
+fn cef_cursor_to_makepad(cursor: CursorType) -> MouseCursor {
+    match cursor {
+        CursorType::Pointer => MouseCursor::Default,
+        CursorType::Cross => MouseCursor::Crosshair,
+        CursorType::Hand => MouseCursor::Hand,
+        CursorType::IBeam => MouseCursor::Text,
+        CursorType::Wait => MouseCursor::Wait,
+        CursorType::Help => MouseCursor::Help,
+        CursorType::EastResize => MouseCursor::EResize,
+        CursorType::NorthResize => MouseCursor::NResize,
+        CursorType::NorthEastResize => MouseCursor::NeResize,
+        CursorType::NorthWestResize => MouseCursor::NwResize,
+        CursorType::SouthResize => MouseCursor::SResize,
+        CursorType::SouthEastResize => MouseCursor::SeResize,
+        CursorType::SouthWestResize => MouseCursor::SwResize,
+        CursorType::WestResize => MouseCursor::WResize,
+        CursorType::NorthSouthResize => MouseCursor::NsResize,
+        CursorType::EastWestResize => MouseCursor::EwResize,
+        CursorType::NorthEastSouthWestResize => MouseCursor::NeswResize,
+        CursorType::NorthWestSouthEastResize => MouseCursor::NwseResize,
+        CursorType::ColumnResize => MouseCursor::ColResize,
+        CursorType::RowResize => MouseCursor::RowResize,
+        CursorType::Move => MouseCursor::Move,
+        CursorType::None => MouseCursor::Hidden,
+        CursorType::NotAllowed => MouseCursor::NotAllowed,
+        CursorType::Grab => MouseCursor::Grab,
+        CursorType::Grabbing => MouseCursor::Grabbing,
+    }
 }
 
 /// Run the Browser Host with CEF installed in the embedding app's workspace.

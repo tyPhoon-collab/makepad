@@ -2,6 +2,7 @@
 //! JSON envelopes on the hosted-app custom channel (`StudioToApp::Custom`
 //! down, `AppToStudio::Custom` up). Every message names its view.
 
+use makepad_platform::MouseCursor;
 use makepad_platform::makepad_micro_serde::*;
 
 /// The registry id of the browser host app.
@@ -120,6 +121,8 @@ pub enum ViewEvent {
     Evaluated { id: u64, ok: bool, value: String },
     /// Active IME composition caret rectangle in page points.
     ImeCaret { x: i32, y: i32, width: i32, height: i32 },
+    /// Mouse cursor shape requested by the page.
+    CursorChanged { cursor: MouseCursor },
     /// Remote debugging port exposed by the browser host.
     DevToolsReady { port: u16 },
     DevToolsTarget { target_id: String },
@@ -205,6 +208,7 @@ mod tests {
             ViewEvent::State { title: "t".into(), url: "u".into(), loading: true, loading_progress: 0.5, can_go_back: false, can_go_forward: true, epoch: 3 },
             ViewEvent::Evaluated { id: 7, ok: true, value: "2".into() },
             ViewEvent::ImeCaret { x: 10, y: 20, width: 8, height: 18 },
+            ViewEvent::CursorChanged { cursor: MouseCursor::Hand },
             ViewEvent::DevToolsReady { port: 9222 },
             ViewEvent::Popup { url: "https://example.com".into(), background: true },
             ViewEvent::PopupWindow { popup_id: 2, url: "https://auth.example".into(), window_id: 4, popup_token: Some("abc".into()) },

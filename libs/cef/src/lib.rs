@@ -281,6 +281,36 @@ pub struct JsDialogRequest {
     pub default_prompt: String,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CursorType {
+    #[default]
+    Pointer,
+    Cross,
+    Hand,
+    IBeam,
+    Wait,
+    Help,
+    EastResize,
+    NorthResize,
+    NorthEastResize,
+    NorthWestResize,
+    SouthResize,
+    SouthEastResize,
+    SouthWestResize,
+    WestResize,
+    NorthSouthResize,
+    EastWestResize,
+    NorthEastSouthWestResize,
+    NorthWestSouthEastResize,
+    ColumnResize,
+    RowResize,
+    Move,
+    None,
+    NotAllowed,
+    Grab,
+    Grabbing,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PopupRequest {
     pub url: String,
